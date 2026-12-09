@@ -109,7 +109,7 @@ mvmcc-core = { path = "../MVMCC-Core/crates/mvmcc-core" }
 ## Distribution
 
 - **Target:** `windows-x64` only.
-- **Windows:** a single `.exe` with the C runtime linked in, no installer. Code-sign it before public distribution to avoid SmartScreen warnings.
+- **Windows:** a single `.exe` with the C runtime linked in, no installer.
 - **Auto-update:** check GitHub Releases on launch, download the matching artifact, swap on restart. Make it opt-out.
 
 ---

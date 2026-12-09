@@ -1,21 +1,16 @@
 {
   "vanilla": {
-    "version": "26.3",
-    "sha1": "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c",
-    "url": "https://piston-data.mojang.com/v1/objects/33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c/server.jar"
+    "version": "26.4",
+    "sha1": "61082a6d523bb729ae1e775a0c3c74bdee576c27",
+    "url": "https://piston-data.mojang.com/v1/objects/61082a6d523bb729ae1e775a0c3c74bdee576c27/server.jar"
   },
-  "paper": {
-    "version": "26.3",
-    "build": 272,
-    "sha256": "39b0e9c5ff7aaf095ae2e55f514036fb3e9ecacc9b980f6aff0fe858702d2d04",
-    "url": "https://fill-data.papermc.io/v1/objects/39b0e9c5ff7aaf095ae2e55f514036fb3e9ecacc9b980f6aff0fe858702d2d04/paper-26.3-272.jar"
-  },
+  "paper": null,
   "fabric": {
-    "version": "26.3",
+    "version": "26.4",
     "loader": "0.20.1",
     "installer": "1.1.2",
-    "sha256": "70446947655b4f8f286aba896aa4c19a255e8ca8a730636ef2a6017ae4415d95",
-    "url": "https://meta.fabricmc.net/v2/versions/loader/26.3/0.20.1/1.1.2/server/jar"
+    "sha256": "c77571c34e23b273e7e974826b001ab6452feb9077f5b70db947ded06438e8f0",
+    "url": "https://meta.fabricmc.net/v2/versions/loader/26.4/0.20.1/1.1.2/server/jar"
   },
   "velocity": {
     "version": "4.3.1",

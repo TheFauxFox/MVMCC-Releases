@@ -5,7 +5,7 @@
 //! checked against the SHA-256 published beside it, and kept in `<data>/update/`.
 //! Nothing is installed until the user presses "Restart to update": the running exe is
 //! renamed aside (Windows allows that), the new one takes its name and is started. The
-//! old file is deleted at the next start.
+//! old file is deleted at the next start, retrying until the old process has exited.
 //!
 //! The checksum guards against a damaged or cut-off download. It comes from the same
 //! release as the exe, so it is not a signature.
@@ -128,10 +128,34 @@ fn aside(current: &Path) -> PathBuf {
 }
 
 /// Deletes what the last update left behind. Called at start.
+///
+/// The new version starts while the old one is still shutting down, and Windows won't delete
+/// an exe that is running, so the first try usually fails. A short-lived thread keeps trying
+/// until the old process has let go; nothing runs when there is no leftover.
 pub fn clean_up() {
-    if let Ok(current) = std::env::current_exe() {
-        let _ = fs::remove_file(aside(&current));
+    let Ok(current) = std::env::current_exe() else {
+        return;
+    };
+    let old = aside(&current);
+    if !old.exists() {
+        return;
     }
+    let _ = std::thread::Builder::new()
+        .name("update-clean-up".into())
+        .spawn(move || remove_when_free(&old, 60, std::time::Duration::from_millis(250)));
+}
+
+/// Deletes `path`, trying again every `delay` up to `tries` times while it is in use.
+fn remove_when_free(path: &Path, tries: u32, delay: std::time::Duration) -> bool {
+    for attempt in 0..tries {
+        match fs::remove_file(path) {
+            Ok(()) => return true,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) if attempt + 1 < tries => std::thread::sleep(delay),
+            Err(_) => {}
+        }
+    }
+    false
 }
 
 /// Whether `candidate` is a higher `major.minor.patch` than `current`. Anything that isn't
@@ -207,6 +231,29 @@ mod tests {
         assert_eq!(checksum(&digest.to_uppercase()), Some(digest));
         assert_eq!(checksum("not a hash"), None);
         assert_eq!(checksum(""), None);
+    }
+
+    #[test]
+    fn leftover_is_removed_even_when_it_is_in_use_for_a_moment() {
+        let dir = tempdir("cleanup");
+        let old = dir.join("app.exe.old");
+        fs::write(&old, "old").unwrap();
+        // On Windows an open handle without delete sharing blocks the delete, as a running exe does.
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            let file = fs::OpenOptions::new().read(true).share_mode(1).open(&old).unwrap();
+            assert!(fs::remove_file(&old).is_err(), "the lock must block the delete");
+            file
+        };
+        #[cfg(windows)]
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(held);
+        });
+        assert!(remove_when_free(&old, 40, std::time::Duration::from_millis(50)));
+        assert!(!old.exists());
+        assert!(remove_when_free(&old, 1, std::time::Duration::ZERO), "nothing left counts as done");
     }
 
     #[test]

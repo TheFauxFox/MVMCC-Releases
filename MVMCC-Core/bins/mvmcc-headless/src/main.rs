@@ -1,5 +1,6 @@
 mod config;
 mod conformance;
+mod load;
 mod login;
 
 use std::env;
@@ -40,6 +41,12 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+    }
+    if args.first().map(String::as_str) == Some("load") {
+        // mvmcc-headless load --server host:port --count 100  (budget check, see load.rs)
+        args.remove(0);
+        let code = load::run(&args).await;
+        std::process::exit(code);
     }
     if args.first().map(String::as_str) == Some("login") {
         args.remove(0);
@@ -84,6 +91,7 @@ async fn main() {
                 eprintln!("mvmcc-headless --config client.toml");
                 eprintln!("mvmcc-headless conformance scenario.json --out results.json [--fault swapped-packet-id]");
                 eprintln!("mvmcc-headless login [--out session.json]");
+                eprintln!("mvmcc-headless load --server host:port [--count 100] [--stagger-ms 50]   (many offline connections; `report` and `quit` on stdin)");
                 eprintln!("mvmcc-headless query host:port   (UDP query, needs enable-query=true)");
                 eprintln!("Type a line to chat. A leading / sends a command. ?/text asks the server to complete /text. quit closes.");
                 return;

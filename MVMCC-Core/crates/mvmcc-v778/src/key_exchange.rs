@@ -154,9 +154,9 @@ impl JavaRandom {
     /// `nextBytes` for 16 bytes: four ints, each from its low byte up.
     fn block(&mut self) -> [u8; 16] {
         let mut out = [0; 16];
-        for chunk in out.chunks_exact_mut(4) {
+        for chunk in out.as_chunks_mut::<4>().0 {
             self.0 = (self.0.wrapping_mul(Self::MULTIPLIER).wrapping_add(0xB)) & Self::MASK;
-            chunk.copy_from_slice(&((self.0 >> 16) as u32).to_le_bytes());
+            *chunk = ((self.0 >> 16) as u32).to_le_bytes();
         }
         out
     }
