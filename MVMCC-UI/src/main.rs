@@ -1,3 +1,7 @@
+//! Release builds are a GUI program: no console window opens behind the app. Debug builds keep
+//! one, so a developer sees what is printed.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod chat;
 mod chatlog;

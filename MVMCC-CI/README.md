@@ -6,7 +6,7 @@ The **proof** for **MVMCC** (Multi-Version Minecraft Chat Client): a GitHub Acti
 - each of those **behind a Velocity proxy**
 - every supported Minecraft: Java Edition release, including new releases within hours of Mojang publishing them
 
-> **Status:** every Minecraft: Java Edition release from 1.8 to 26.4 is proven on vanilla; 26.3 also on Paper, Fabric and Velocity. The tests run on the maintainer's machine (`npm run <target>`), not in hosted CI. This README describes the design; the code is the final word.
+> **Status:** every Minecraft: Java Edition release from 1.8 to 26.4 is proven on vanilla; 26.4 also on Paper, Fabric and Velocity to Paper; Velocity to Fabric is proven on 26.3 (FabricProxy-Lite has no 26.4 build yet). The tests run on the maintainer's machine (`npm run <target>`), not in hosted CI. This README describes the design; the code is the final word.
 
 ---
 

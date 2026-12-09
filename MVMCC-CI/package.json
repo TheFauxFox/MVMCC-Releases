@@ -46,7 +46,11 @@
     "update": "node --experimental-strip-types runner/update.ts",
     "watch": "node --experimental-strip-types runner/watch.ts",
     "watch:dry-run-26.4": "node --experimental-strip-types runner/watch-dry-run.ts",
-    "datagen": "node --experimental-strip-types runner/datagen.ts"
+    "datagen": "node --experimental-strip-types runner/datagen.ts",
+    "paper-26.3": "node --experimental-strip-types runner/paper.ts 26.3",
+    "fabric-26.3": "node --experimental-strip-types runner/fabric.ts 26.3",
+    "velocity-26.3": "node --experimental-strip-types runner/velocity.ts 26.3",
+    "velocity-fabric-26.3": "node --experimental-strip-types runner/velocity-fabric.ts 26.3"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

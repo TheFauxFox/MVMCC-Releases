@@ -8,7 +8,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { startMock } from "../mock-services/server.ts";
-import { freePort, launch, prepareRun, stopServer, waitUntilDone } from "../servers/vanilla.ts";
+import { VANILLA, freePort, launch, prepareRun, stopServer, waitUntilDone } from "../servers/vanilla.ts";
 import { discoveryJvm } from "./auth-jvm.ts";
 import { waitForStatus } from "./status.ts";
 
@@ -80,7 +80,7 @@ export async function runDirectCommands(jar: string, work: string, headlessBin: 
     );
     await rm(outPath, { force: true });
     await waitUntilDone(server, 180_000);
-    await waitForStatus(gamePort, 20_000, 777);
+    await waitForStatus(gamePort, 20_000, VANILLA.protocol);
     const client = spawn(headlessBin, ["conformance", scenarioPath, "--out", outPath], {
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 90_000,

@@ -11,14 +11,26 @@ export const FABRIC_26_3 = {
   url: "https://meta.fabricmc.net/v2/versions/loader/26.3/0.20.1/1.1.2/server/jar",
 };
 
+export const FABRIC_26_4 = {
+  version: "26.4",
+  protocol: 778,
+  loader: "0.20.1",
+  installer: "1.1.2",
+  sha256: "c77571c34e23b273e7e974826b001ab6452feb9077f5b70db947ded06438e8f0",
+  url: "https://meta.fabricmc.net/v2/versions/loader/26.4/0.20.1/1.1.2/server/jar",
+};
+
+/** 26.4 unless the command line says `26.3`. */
+const FABRIC = process.argv.includes("26.3") ? FABRIC_26_3 : FABRIC_26_4;
+
 export function resolvedFabric() {
   return {
-    ...FABRIC_26_3,
-    version: process.env.MVMCC_FABRIC_VERSION ?? FABRIC_26_3.version,
-    loader: process.env.MVMCC_FABRIC_LOADER ?? FABRIC_26_3.loader,
-    installer: process.env.MVMCC_FABRIC_INSTALLER ?? FABRIC_26_3.installer,
-    sha256: process.env.MVMCC_FABRIC_SHA256 ?? FABRIC_26_3.sha256,
-    url: process.env.MVMCC_FABRIC_URL ?? FABRIC_26_3.url,
+    ...FABRIC,
+    version: process.env.MVMCC_FABRIC_VERSION ?? FABRIC.version,
+    loader: process.env.MVMCC_FABRIC_LOADER ?? FABRIC.loader,
+    installer: process.env.MVMCC_FABRIC_INSTALLER ?? FABRIC.installer,
+    sha256: process.env.MVMCC_FABRIC_SHA256 ?? FABRIC.sha256,
+    url: process.env.MVMCC_FABRIC_URL ?? FABRIC.url,
   };
 }
 

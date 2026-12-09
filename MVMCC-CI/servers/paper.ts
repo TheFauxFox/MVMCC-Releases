@@ -11,6 +11,18 @@ export const PAPER_26_3 = {
   url: "https://fill-data.papermc.io/v1/objects/39b0e9c5ff7aaf095ae2e55f514036fb3e9ecacc9b980f6aff0fe858702d2d04/paper-26.3-272.jar",
 };
 
+/** Paper 26.4 has only alpha builds so far; this is the newest. */
+export const PAPER_26_4 = {
+  version: "26.4",
+  protocol: 778,
+  build: 57,
+  sha256: "c0d451648949686d131a322799ff9a96e291973b77c67d4c5cc804a147d97eb1",
+  url: "https://fill-data.papermc.io/v1/objects/c0d451648949686d131a322799ff9a96e291973b77c67d4c5cc804a147d97eb1/paper-26.4-57.jar",
+};
+
+/** 26.4 unless the command line says `26.3`, as for the vanilla runners. */
+const PAPER = process.argv.includes("26.3") ? PAPER_26_3 : PAPER_26_4;
+
 /** The last Paper for protocol 47 (1.8 to 1.8.9 clients join it). */
 export const PAPER_1_8_8 = {
   version: "1.8.8",
@@ -24,11 +36,11 @@ const userAgent = "mvmcc-ci/0.1 (https://github.com/mvmcc)";
 
 export function resolvedPaper() {
   return {
-    ...PAPER_26_3,
-    version: process.env.MVMCC_PAPER_VERSION ?? PAPER_26_3.version,
-    build: Number(process.env.MVMCC_PAPER_BUILD ?? PAPER_26_3.build),
-    sha256: process.env.MVMCC_PAPER_SHA256 ?? PAPER_26_3.sha256,
-    url: process.env.MVMCC_PAPER_URL ?? PAPER_26_3.url,
+    ...PAPER,
+    version: process.env.MVMCC_PAPER_VERSION ?? PAPER.version,
+    build: Number(process.env.MVMCC_PAPER_BUILD ?? PAPER.build),
+    sha256: process.env.MVMCC_PAPER_SHA256 ?? PAPER.sha256,
+    url: process.env.MVMCC_PAPER_URL ?? PAPER.url,
   };
 }
 

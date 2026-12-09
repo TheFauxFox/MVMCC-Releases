@@ -9,15 +9,26 @@ export const VELOCITY_4_3_1 = {
   url: "https://fill-data.papermc.io/v1/objects/0844bcabdcdb4f5b875906fd4c3365bc1bb76918e42bc595ed88ad195258dd75/velocity-4.3.1-45.jar",
 };
 
+/** The first Velocity with 26.4 (and its new login encryption); a snapshot of 4.3.2. */
+export const VELOCITY_4_3_2_SNAPSHOT = {
+  version: "4.3.2-SNAPSHOT",
+  build: 56,
+  sha256: "b0f6f8cc2e626da9a9064a88f6d1057cc541b2deb3816775e8520f100baa1111",
+  url: "https://fill-data.papermc.io/v1/objects/b0f6f8cc2e626da9a9064a88f6d1057cc541b2deb3816775e8520f100baa1111/velocity-4.3.2-SNAPSHOT-56.jar",
+};
+
+/** 26.4 unless the command line says `26.3`. */
+const VELOCITY = process.argv.includes("26.3") ? VELOCITY_4_3_1 : VELOCITY_4_3_2_SNAPSHOT;
+
 const userAgent = "mvmcc-ci/0.1 (https://github.com/mvmcc)";
 
 export function resolvedVelocity() {
   return {
-    ...VELOCITY_4_3_1,
-    version: process.env.MVMCC_VELOCITY_VERSION ?? VELOCITY_4_3_1.version,
-    build: Number(process.env.MVMCC_VELOCITY_BUILD ?? VELOCITY_4_3_1.build),
-    sha256: process.env.MVMCC_VELOCITY_SHA256 ?? VELOCITY_4_3_1.sha256,
-    url: process.env.MVMCC_VELOCITY_URL ?? VELOCITY_4_3_1.url,
+    ...VELOCITY,
+    version: process.env.MVMCC_VELOCITY_VERSION ?? VELOCITY.version,
+    build: Number(process.env.MVMCC_VELOCITY_BUILD ?? VELOCITY.build),
+    sha256: process.env.MVMCC_VELOCITY_SHA256 ?? VELOCITY.sha256,
+    url: process.env.MVMCC_VELOCITY_URL ?? VELOCITY.url,
   };
 }
 

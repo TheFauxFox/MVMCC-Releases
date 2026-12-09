@@ -6,14 +6,14 @@ import { fileURLToPath } from "node:url";
 import { discoveryJvm, velocityJvm } from "../lib/auth-jvm.ts";
 import { waitForStatus } from "../lib/status.ts";
 import { startMock, type MockServices } from "../mock-services/server.ts";
-import { FABRIC_26_3, ensureFabricJar, resolvedFabric } from "../servers/fabric.ts";
+import { ensureFabricJar, resolvedFabric } from "../servers/fabric.ts";
 import {
   ensureFabricApiMod,
   ensureProxyMod,
   writeFabricProxyConfig,
 } from "../servers/fabric-proxy.ts";
 import {
-  VANILLA_26_3,
+  VANILLA,
   freePort,
   javaMajor,
   launch,
@@ -47,8 +47,8 @@ interface RunState {
 
 async function main(): Promise<void> {
   const java = await javaMajor();
-  if (java !== VANILLA_26_3.java) {
-    throw new Error(`Java ${VANILLA_26_3.java} is required, found ${java}`);
+  if (java !== VANILLA.java) {
+    throw new Error(`Java ${VANILLA.java} is required, found ${java}`);
   }
   await buildHeadless();
   const mock = await startMock();
@@ -62,7 +62,7 @@ async function main(): Promise<void> {
   const lobbyRcon = await freePort();
   const survivalRcon = await freePort();
   const proxyPort = await freePort();
-  const work = path.join(root, "work", "velocity-fabric-777");
+  const work = path.join(root, "work", `velocity-fabric-${VANILLA.protocol}`);
   const lobbyDir = path.join(work, "lobby");
   const survivalDir = path.join(work, "survival");
   const proxyDir = path.join(work, "proxy");
@@ -77,7 +77,7 @@ async function main(): Promise<void> {
   let headless: ChildProcess | undefined;
   try {
     await Promise.all([waitUntilDone(lobby, 180_000), waitUntilDone(survival, 180_000), waitForLog(proxy, "Listening on", 60_000)]);
-    await waitForStatus(proxyPort, 20_000, 777);
+    await waitForStatus(proxyPort, 20_000, VANILLA.protocol);
     await drive(work, proxyPort, mock, state, (child) => {
       headless = child;
     });
@@ -124,7 +124,7 @@ async function main(): Promise<void> {
     mock.joins.length >= 1;
 
   const results = {
-    protocol: FABRIC_26_3.protocol,
+    protocol: VANILLA.protocol,
     version: resolvedFabric().version,
     target: "velocity-fabric",
     forwarding: "modern",
@@ -151,7 +151,7 @@ async function main(): Promise<void> {
     lobby_log: await logTail(lobbyDir),
     survival_log: await logTail(survivalDir),
   };
-  const outDir = path.join(root, "results", "777", "velocity-fabric");
+  const outDir = path.join(root, "results", String(VANILLA.protocol), "velocity-fabric");
   await mkdir(outDir, { recursive: true });
   await writeFile(path.join(outDir, "results.json"), `${JSON.stringify(results, null, 2)}\n`);
   console.log(`results ${path.join(outDir, "results.json")} pass=${pass}`);
@@ -295,7 +295,7 @@ function scenarioFor(port: number, services: string) {
     name,
     services,
     steps: [
-      { query: "status", protocol: 777 },
+      { query: "status", protocol: VANILLA.protocol },
       { expect: "status", equals: "play", timeout_ms: 20_000 },
       { send: "hello from lobby" },
       { expect: "chat", contains: "hello from lobby", timeout_ms: 15_000 },

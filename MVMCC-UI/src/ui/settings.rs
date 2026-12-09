@@ -111,7 +111,7 @@ fn updates(app: &App) -> Element<'_, Message> {
             .into()
     });
     let about = text(format!(
-        "Look for a newer version at start and download it in the background. Nothing is          installed until you press Restart to update. This is version {}.",
+        "Look for a newer version at start and download it in the background. Nothing is installed until you press Restart to update. This is version {}.",
         crate::update::CURRENT
     ))
     .size(12)

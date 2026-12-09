@@ -6,9 +6,9 @@ import { fileURLToPath } from "node:url";
 import { discoveryJvm, velocityJvm } from "../lib/auth-jvm.ts";
 import { waitForStatus } from "../lib/status.ts";
 import { startMock, type MockServices } from "../mock-services/server.ts";
-import { PAPER_26_3, ensurePaperJar, resolvedPaper } from "../servers/paper.ts";
+import { ensurePaperJar, resolvedPaper } from "../servers/paper.ts";
 import {
-  VANILLA_26_3,
+  VANILLA,
   freePort,
   javaMajor,
   launch,
@@ -42,8 +42,8 @@ interface RunState {
 
 async function main(): Promise<void> {
   const java = await javaMajor();
-  if (java !== VANILLA_26_3.java) {
-    throw new Error(`Java ${VANILLA_26_3.java} is required, found ${java}`);
+  if (java !== VANILLA.java) {
+    throw new Error(`Java ${VANILLA.java} is required, found ${java}`);
   }
   await buildHeadless();
   const mock = await startMock();
@@ -56,7 +56,7 @@ async function main(): Promise<void> {
   const lobbyRcon = await freePort();
   const survivalRcon = await freePort();
   const proxyPort = await freePort();
-  const work = path.join(root, "work", "velocity-777");
+  const work = path.join(root, "work", `velocity-${VANILLA.protocol}`);
   const lobbyDir = path.join(work, "lobby");
   const survivalDir = path.join(work, "survival");
   const proxyDir = path.join(work, "proxy");
@@ -71,7 +71,7 @@ async function main(): Promise<void> {
   let headless: ChildProcess | undefined;
   try {
     await Promise.all([waitUntilDone(lobby, 180_000), waitUntilDone(survival, 180_000), waitForLog(proxy, "Listening on", 60_000)]);
-    await waitForStatus(proxyPort, 20_000, 777);
+    await waitForStatus(proxyPort, 20_000, VANILLA.protocol);
     const kick = () => survival.stdin?.write(`kick ${name} ci-kick
 `);
     await drive(work, proxyPort, mock, state, kick, (child) => {
@@ -127,7 +127,7 @@ async function main(): Promise<void> {
     mock.joins.length >= 1;
 
   const results = {
-    protocol: PAPER_26_3.protocol,
+    protocol: VANILLA.protocol,
     version: resolvedPaper().version,
     target: "velocity",
     forwarding: "modern",
@@ -155,7 +155,7 @@ async function main(): Promise<void> {
     lobby_log: await logTail(lobbyDir),
     survival_log: await logTail(survivalDir),
   };
-  const outDir = path.join(root, "results", "777", "velocity");
+  const outDir = path.join(root, "results", String(VANILLA.protocol), "velocity");
   await mkdir(outDir, { recursive: true });
   await writeFile(path.join(outDir, "results.json"), `${JSON.stringify(results, null, 2)}\n`);
   console.log(`results ${path.join(outDir, "results.json")} pass=${pass}`);
@@ -205,10 +205,7 @@ async function prepareBackend(
     await stopServer(child);
   }
   const config = await readFile(configPath, "utf8");
-  const patched = config.replace(
-    / {2}velocity:\r?\n {4}enabled: false\r?\n {4}online-mode: true\r?\n {4}secret: ''/,
-    `  velocity:\n    enabled: true\n    online-mode: true\n    secret: '${velocitySecret}'`,
-  );
+  const patched = enableVelocity(config, velocitySecret);
   if (patched === config) {
     throw new Error(`paper-global.yml in ${dir} has no velocity block to enable`);
   }
@@ -330,7 +327,7 @@ function scenarioFor(port: number, services: string) {
     name,
     services,
     steps: [
-      { query: "status", protocol: 777 },
+      { query: "status", protocol: VANILLA.protocol },
       { expect: "status", equals: "play", timeout_ms: 20_000 },
       { send: "hello from lobby" },
       { expect: "chat", contains: "hello from lobby", timeout_ms: 15_000 },
@@ -481,4 +478,32 @@ async function logTail(dir: string): Promise<string> {
     .slice(-40)
     .join("\n");
   return `${notable}\n--- tail ---\n${text.slice(-1500)}`;
+}
+
+/**
+ * Turns on modern forwarding in paper-global.yml. Newer Paper puts comments between the keys,
+ * so read the `velocity:` block line by line instead of matching its exact text.
+ */
+export function enableVelocity(config: string, secret: string): string {
+  const lines = config.split(/(\r?\n)/);
+  const start = lines.findIndex((line) => /^ {2}velocity:\s*$/.test(line));
+  if (start < 0) {
+    return config;
+  }
+  let enabled = false;
+  let hasSecret = false;
+  for (let i = start + 2; i < lines.length; i += 2) {
+    const line = lines[i];
+    if (line.trim() !== "" && !/^ {4}/.test(line)) {
+      break;
+    }
+    if (/^ {4}enabled:/.test(line)) {
+      lines[i] = "    enabled: true";
+      enabled = true;
+    } else if (/^ {4}secret:/.test(line)) {
+      lines[i] = `    secret: '${secret}'`;
+      hasSecret = true;
+    }
+  }
+  return enabled && hasSecret ? lines.join("") : config;
 }

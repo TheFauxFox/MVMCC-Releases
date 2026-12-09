@@ -5,9 +5,9 @@ import { fileURLToPath } from "node:url";
 
 import { Rcon } from "../lib/rcon.ts";
 import { waitForStatus } from "../lib/status.ts";
-import { PAPER_26_3, ensurePaperJar, resolvedPaper } from "../servers/paper.ts";
+import { ensurePaperJar, resolvedPaper } from "../servers/paper.ts";
 import {
-  VANILLA_26_3,
+  VANILLA,
   freePort,
   javaMajor,
   launch,
@@ -40,21 +40,21 @@ interface RunState {
 
 async function main(): Promise<void> {
   const java = await javaMajor();
-  if (java !== VANILLA_26_3.java) {
-    throw new Error(`Java ${VANILLA_26_3.java} is required, found ${java}`);
+  if (java !== VANILLA.java) {
+    throw new Error(`Java ${VANILLA.java} is required, found ${java}`);
   }
   await buildHeadless();
   const jar = await ensurePaperJar(path.join(root, ".cache"));
   const gamePort = await freePort();
   const rconPort = await freePort();
-  const work = path.join(root, "work", "paper-777");
+  const work = path.join(root, "work", `paper-${VANILLA.protocol}`);
   await prepareRun(work, gamePort, rconPort, password);
   const server = launch(jar, work);
   const state: RunState = { steps: [], rcon: [], clientLog: "", conformanceExit: null, error: null };
   let headless: ChildProcess | undefined;
   try {
     await waitUntilDone(server, 180_000);
-    await waitForStatus(gamePort, 20_000, 777);
+    await waitForStatus(gamePort, 20_000, VANILLA.protocol);
     const rcon = await Rcon.connect(rconPort, password);
     try {
       await drive(rcon, work, gamePort, state, (child) => {
@@ -80,7 +80,7 @@ async function main(): Promise<void> {
   const list = state.rcon.find((row) => row.command === "list")?.reply ?? "";
   // The same jar again in online mode, for signed commands.
   const bin = path.join(core, "target", process.platform === "win32" ? "debug/mvmcc-headless.exe" : "debug/mvmcc-headless");
-  const commands = await runDirectCommands(jar, path.join(root, "work", "paper-online-777"), bin);
+  const commands = await runDirectCommands(jar, path.join(root, "work", `paper-online-${VANILLA.protocol}`), bin);
   const pass =
     commands.pass &&
     state.error === null &&
@@ -96,7 +96,7 @@ async function main(): Promise<void> {
     chatLine !== null;
 
   const results = {
-    protocol: PAPER_26_3.protocol,
+    protocol: VANILLA.protocol,
     version: resolvedPaper().version,
     target: "paper",
     build: resolvedPaper().build,
@@ -112,7 +112,7 @@ async function main(): Promise<void> {
     signed_commands: commands,
     client_log: state.clientLog.slice(-4000),
   };
-  const outDir = path.join(root, "results", "777", "paper");
+  const outDir = path.join(root, "results", String(VANILLA.protocol), "paper");
   await mkdir(outDir, { recursive: true });
   await writeFile(path.join(outDir, "results.json"), `${JSON.stringify(results, null, 2)}\n`);
   console.log(`results ${path.join(outDir, "results.json")} pass=${pass} signed_commands=${commands.pass}`);
@@ -176,7 +176,7 @@ function scenarioFor(port: number) {
     server: `127.0.0.1:${port}`,
     name,
     steps: [
-      { query: "status", protocol: 777 },
+      { query: "status", protocol: VANILLA.protocol },
       { expect: "status", equals: "play", timeout_ms: 20_000 },
       { expect: "chat", contains: "ci-tellraw", timeout_ms: 15_000 },
       { expect: "chat", contains: "ci-say", timeout_ms: 15_000 },

@@ -390,12 +390,13 @@ impl App {
     }
 
     pub fn title(&self) -> String {
+        let app = format!("MVMCC v{}", crate::update::CURRENT);
         match self.view {
             View::Tab(id) => self
                 .tab(id)
-                .map(|tab| format!("{} - MVMCC", tab.title))
-                .unwrap_or_else(|| "MVMCC".into()),
-            _ => "MVMCC".into(),
+                .map(|tab| format!("{} - {app}", tab.title))
+                .unwrap_or(app),
+            _ => app,
         }
     }
 

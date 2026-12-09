@@ -18,12 +18,20 @@ export const FABRIC_API_26_3 = {
   filename: "fabric-api-0.168.0+26.3.jar",
 };
 
+/** Pinned Fabric API 0.169.3+26.4. */
+export const FABRIC_API_26_4 = {
+  version: "0.169.3+26.4",
+  sha1: "ede5bb9554c0e693211e94fd600bc047c40cc0f4",
+  url: "https://cdn.modrinth.com/data/P7dR8mSH/versions/QTMtwM7B/fabric-api-0.169.3%2B26.4.jar",
+  filename: "fabric-api-0.169.3+26.4.jar",
+};
+
 export async function ensureProxyMod(cacheDir: string): Promise<string> {
   return ensureMod(cacheDir, FABRIC_PROXY_LITE);
 }
 
 export async function ensureFabricApiMod(cacheDir: string): Promise<string> {
-  return ensureMod(cacheDir, FABRIC_API_26_3);
+  return ensureMod(cacheDir, process.argv.includes("26.3") ? FABRIC_API_26_3 : FABRIC_API_26_4);
 }
 
 async function ensureMod(cacheDir: string, pin: { url: string; filename: string; sha1: string }): Promise<string> {
