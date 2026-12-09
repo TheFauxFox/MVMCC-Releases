@@ -1,0 +1,17 @@
+[package]
+name = "mvmcc-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Minecraft framing, VarInt, NBT, zlib, and AES-CFB8"
+
+[dependencies]
+aes = "0.8"
+cfb8 = "0.8"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+rand = "0.8"
+rsa = "0.9"
+sha1 = "0.10"
+sha2 = { version = "0.10", features = ["oid"] }
+thiserror = "2"

@@ -1,0 +1,144 @@
+{
+  "handshake": {
+    "serverbound": {
+      "minecraft:intention": {
+        "protocol_id": 0
+      }
+    }
+  },
+  "status": {
+    "clientbound": {
+      "minecraft:status_response": {
+        "protocol_id": 0
+      },
+      "minecraft:pong_response": {
+        "protocol_id": 1
+      }
+    },
+    "serverbound": {
+      "minecraft:status_request": {
+        "protocol_id": 0
+      },
+      "minecraft:ping_request": {
+        "protocol_id": 1
+      }
+    }
+  },
+  "login": {
+    "clientbound": {
+      "minecraft:login_disconnect": {
+        "protocol_id": 0
+      },
+      "minecraft:hello": {
+        "protocol_id": 1
+      },
+      "minecraft:login_finished": {
+        "protocol_id": 2
+      },
+      "minecraft:login_compression": {
+        "protocol_id": 3
+      }
+    },
+    "serverbound": {
+      "minecraft:hello": {
+        "protocol_id": 0
+      },
+      "minecraft:key": {
+        "protocol_id": 1
+      }
+    }
+  },
+  "play": {
+    "clientbound": {
+      "minecraft:command_suggestions": {
+        "protocol_id": 14
+      },
+      "minecraft:chat": {
+        "protocol_id": 15
+      },
+      "minecraft:custom_payload": {
+        "protocol_id": 24
+      },
+      "minecraft:disconnect": {
+        "protocol_id": 26
+      },
+      "minecraft:game_event": {
+        "protocol_id": 30
+      },
+      "minecraft:keep_alive": {
+        "protocol_id": 31
+      },
+      "minecraft:level_chunk": {
+        "protocol_id": 32
+      },
+      "minecraft:login": {
+        "protocol_id": 35
+      },
+      "minecraft:player_abilities": {
+        "protocol_id": 44
+      },
+      "minecraft:player_combat": {
+        "protocol_id": 45
+      },
+      "minecraft:player_info": {
+        "protocol_id": 46
+      },
+      "minecraft:player_position": {
+        "protocol_id": 47
+      },
+      "minecraft:resource_pack_push": {
+        "protocol_id": 52
+      },
+      "minecraft:respawn": {
+        "protocol_id": 53
+      },
+      "minecraft:set_held_slot": {
+        "protocol_id": 58
+      },
+      "minecraft:set_health": {
+        "protocol_id": 65
+      },
+      "minecraft:set_title": {
+        "protocol_id": 72
+      }
+    },
+    "serverbound": {
+      "minecraft:accept_teleportation": {
+        "protocol_id": 0
+      },
+      "minecraft:command_suggestion": {
+        "protocol_id": 1
+      },
+      "minecraft:chat": {
+        "protocol_id": 2
+      },
+      "minecraft:client_command": {
+        "protocol_id": 3
+      },
+      "minecraft:client_information": {
+        "protocol_id": 4
+      },
+      "minecraft:custom_payload": {
+        "protocol_id": 9
+      },
+      "minecraft:keep_alive": {
+        "protocol_id": 11
+      },
+      "minecraft:move_player_status_only": {
+        "protocol_id": 12
+      },
+      "minecraft:move_player_pos": {
+        "protocol_id": 13
+      },
+      "minecraft:move_player_pos_rot": {
+        "protocol_id": 14
+      },
+      "minecraft:resource_pack": {
+        "protocol_id": 24
+      },
+      "minecraft:set_carried_item": {
+        "protocol_id": 26
+      }
+    }
+  }
+}

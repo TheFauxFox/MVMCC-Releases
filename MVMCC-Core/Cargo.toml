@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mvmcc-data",
+    "crates/mvmcc-proto",
+    "crates/mvmcc-chat",
+    "crates/mvmcc-common",
+    "crates/mvmcc-v47",
+    "crates/mvmcc-v340",
+    "crates/mvmcc-v758",
+    "crates/mvmcc-v760",
+    "crates/mvmcc-v763",
+    "crates/mvmcc-v765",
+    "crates/mvmcc-v776",
+    "crates/mvmcc-v777",
+    "crates/mvmcc-v778",
+    "crates/mvmcc-session",
+    "crates/mvmcc-auth",
+    "crates/mvmcc-core",
+    "bins/mvmcc-headless",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# RSA signing unoptimised takes tens of milliseconds, which makes the CI scenarios
+# that sign thousands of messages take minutes.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3

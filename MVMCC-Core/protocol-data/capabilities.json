@@ -1,0 +1,12 @@
+{
+  "chat_signing": 759,
+  "profile_keys": 759,
+  "signing_revision": 760,
+  "message_acks": 761,
+  "configuration_phase": 764,
+  "chunk_batch_acks": 764,
+  "reconfiguration": 764,
+  "nbt_text": 765,
+  "transfer": 766,
+  "cookies": 766
+}

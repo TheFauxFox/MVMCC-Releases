@@ -1,0 +1,21 @@
+[package]
+name = "mvmcc-v763"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Minecraft 1.19.3 to 1.20.1 (protocols 761 to 763)"
+
+[features]
+default = []
+fault-injection = ["mvmcc-common/fault-injection"]
+
+[dependencies]
+log = "0.4"
+mvmcc-auth = { path = "../mvmcc-auth" }
+mvmcc-chat = { path = "../mvmcc-chat" }
+mvmcc-common = { path = "../mvmcc-common" }
+mvmcc-data = { path = "../mvmcc-data" }
+mvmcc-proto = { path = "../mvmcc-proto" }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }

@@ -1,0 +1,20 @@
+[package]
+name = "mvmcc-v777"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Minecraft 26.3 (protocol 777)"
+
+[features]
+default = []
+fault-injection = ["mvmcc-common/fault-injection"]
+
+[dependencies]
+log = "0.4"
+mvmcc-auth = { path = "../mvmcc-auth" }
+mvmcc-chat = { path = "../mvmcc-chat" }
+mvmcc-common = { path = "../mvmcc-common" }
+mvmcc-data = { path = "../mvmcc-data" }
+mvmcc-proto = { path = "../mvmcc-proto" }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }

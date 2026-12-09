@@ -1,0 +1,35 @@
+# Sent to the server
+Handshake intention d402093132372e302e302e31000002
+Login hello 054d766d6363
+Play client_information 05656e5f75730800017f01
+Play custom_payload 084d437c4272616e64056d766d6363
+Play keep_alive 0000000000000007
+Play accept_teleportation 0b
+Play move_player_pos_rot 40250000000000004050000000000000c00c00000000000042b400000000000000
+Play resource_pack 03
+Play resource_pack 00
+Play client_command 00
+Play chat 0b68656c6c6f207468657265
+Play chat 052f6c697374
+Play command_suggestion 082f74656c6c2053740000
+Play client_information 0564655f64650801017f01
+
+# Events
+Status { text: "connecting", frame: 0 }
+Status { text: "login", frame: 0 }
+Status { text: "play", frame: 3 }
+Players { names: ["Alex", "Steve"], players: [Player { id: [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2], name: "Alex", spans: [Span { text: "Alex", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }] }, Player { id: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], name: "Steve", spans: [Span { text: "Steve", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }] }], frame: 9 }
+Players { names: ["Steve"], players: [Player { id: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], name: "Steve", spans: [Span { text: "Steve", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }] }], frame: 10 }
+Chat { plain: "System line", spans: [Span { text: "System line", color: Some(16733525), bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], source: System, sender: None, content: None, chat_type: None, target: None, frame: 11 }
+Chat { plain: "<Steve> hi all", spans: [Span { text: "<Steve> hi all", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], source: Player, sender: Some(ChatSender { name: "Steve", display: "Steve" }), content: Some(8..14), chat_type: Some("minecraft:chat"), target: None, frame: 12 }
+Chat { plain: "Steve whispers to you: psst", spans: [Span { text: "Steve whispers to you: psst", color: Some(11184810), bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], source: Player, sender: Some(ChatSender { name: "Steve", display: "Steve" }), content: Some(23..27), chat_type: Some("minecraft:msg_command_incoming"), target: None, frame: 13 }
+Chat { plain: "You whisper to Steve: back", spans: [Span { text: "You whisper to Steve: back", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], source: Player, sender: Some(ChatSender { name: "Mvmcc", display: "Mvmcc" }), content: Some(22..26), chat_type: Some("minecraft:msg_command_outgoing"), target: Some("Steve"), frame: 14 }
+Chat { plain: "Unknown command. Try /help for a list of commands", spans: [Span { text: "Unknown command. Try /help for a list of commands", color: Some(16733525), bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], source: System, sender: None, content: None, chat_type: None, target: None, frame: 15 }
+Chat { plain: "above the hotbar", spans: [Span { text: "above the hotbar", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], source: System, sender: None, content: None, chat_type: None, target: None, frame: 16 }
+Chat { plain: "Big title", spans: [Span { text: "Big title", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], source: System, sender: None, content: None, chat_type: None, target: None, frame: 17 }
+Vitals { health: 7.5, food: 18, frame: 18 }
+Died { message: [Span { text: "Mvmcc fell", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], frame: 19 }
+Respawned { frame: 20 }
+Chat { plain: "Not sent: this server takes at most 256 characters.", spans: [Span { text: "Not sent: this server takes at most 256 characters.", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], source: System, sender: None, content: None, chat_type: None, target: None, frame: 20 }
+Suggestions { id: 4, start: 6, end: 8, matches: ["Steve", "Stevie"], frame: 21 }
+Kicked { reason: "You logged in from another location", spans: [Span { text: "You logged in from another location", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], key: Some("multiplayer.disconnect.duplicate_login"), frame: 22 }

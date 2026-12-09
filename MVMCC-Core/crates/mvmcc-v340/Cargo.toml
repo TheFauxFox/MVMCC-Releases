@@ -1,0 +1,21 @@
+[package]
+name = "mvmcc-v340"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Minecraft 1.9 to 1.12.2 (protocols 107 to 340)"
+
+[features]
+default = []
+fault-injection = ["mvmcc-common/fault-injection"]
+
+[dependencies]
+log = "0.4"
+mvmcc-auth = { path = "../mvmcc-auth" }
+mvmcc-chat = { path = "../mvmcc-chat" }
+mvmcc-common = { path = "../mvmcc-common" }
+mvmcc-data = { path = "../mvmcc-data" }
+mvmcc-proto = { path = "../mvmcc-proto" }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }

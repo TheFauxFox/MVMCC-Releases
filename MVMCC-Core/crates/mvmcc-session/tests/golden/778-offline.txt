@@ -1,0 +1,75 @@
+# Sent to the server
+Handshake intention 8a06093132372e302e302e31000002
+Login hello 054d766d6363a521fdba1d6c3812b36441fd7df928ca
+Login custom_query_answer 0900
+Login cookie_response 0a6d766d63633a6e6f6e6500
+Login login_acknowledged 
+Configuration client_information 05656e5f75730800017f01000100
+Configuration custom_payload 0f6d696e6563726166743a6272616e64056d766d6363
+Configuration cookie_response 076d766d63633a6b01046b657074
+Configuration keep_alive 0000000011223344
+Configuration pong 0000004d
+Configuration resource_pack 0505050505050505050505050505050503
+Configuration resource_pack 0505050505050505050505050505050504
+Configuration resource_pack 0505050505050505050505050505050500
+Configuration select_known_packs 00
+Configuration accept_code_of_conduct 
+Configuration finish_configuration 
+Play player_loaded 
+Play accept_teleportation 0b40250000000000004050000000000000c00c00000000000042b4000000000000
+Play move_player_pos_rot 40250000000000004050000000000000c00c00000000000042b400000000000000
+Play chunk_batch_received 41200000
+Play keep_alive 0000000011223344
+Play pong 0000004d
+Play resource_pack 0505050505050505050505050505050503
+Play resource_pack 0505050505050505050505050505050504
+Play resource_pack 0505050505050505050505050505050500
+Play chat_ack 41
+Play client_command 00
+Play chat 0b68656c6c6f20746865726500000000000000000000000000000000000000000000
+Play chat c7016c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e67206c6f6e6700000000000000000000000000000000000000000000
+Play chat_command 046c697374
+Play chat_command 0c6d7367205374657665206869
+Play command_suggestion 04032f6c69
+Play client_information 0564655f64650801017f01000100
+Play configuration_acknowledged 
+Configuration client_information 0564655f64650801017f01000100
+Configuration custom_payload 0f6d696e6563726166743a6272616e64056d766d6363
+Configuration finish_configuration 
+Play player_loaded 
+Play chat 17747970656420647572696e67207468652073776974636800000000000000000000000000000000000000000000
+Play keep_alive 0000000011223344
+Play pong 0000004d
+-- transferred
+Handshake intention 8a06093132372e302e302e31000002
+Login hello 054d766d6363a521fdba1d6c3812b36441fd7df928ca
+Login cookie_response 076d766d63633a6b01046b657074
+Login login_acknowledged 
+Configuration client_information 0564655f64650801017f01000100
+Configuration custom_payload 0f6d696e6563726166743a6272616e64056d766d6363
+
+# Events
+Status { text: "connecting", frame: 0 }
+Status { text: "login", frame: 0 }
+Status { text: "configuration", frame: 4 }
+Status { text: "play", frame: 14 }
+Players { names: ["Alex", "Steve"], players: [Player { id: [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2], name: "Alex", spans: [Span { text: "Alex", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }] }, Player { id: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], name: "Steve", spans: [Span { text: "Steve", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }] }], frame: 21 }
+Players { names: ["Steve"], players: [Player { id: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], name: "Steve", spans: [Span { text: "Steve", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }] }], frame: 22 }
+Chat { plain: "System line", spans: [Span { text: "System line", color: Some(16733525), bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], source: System, sender: None, content: None, chat_type: None, target: None, frame: 26 }
+Chat { plain: "minecraft:set_title_text", spans: [Span { text: "minecraft:set_title_text", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], source: System, sender: None, content: None, chat_type: None, target: None, frame: 27 }
+Chat { plain: "minecraft:set_subtitle_text", spans: [Span { text: "minecraft:set_subtitle_text", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], source: System, sender: None, content: None, chat_type: None, target: None, frame: 28 }
+Chat { plain: "minecraft:set_action_bar_text", spans: [Span { text: "minecraft:set_action_bar_text", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], source: System, sender: None, content: None, chat_type: None, target: None, frame: 29 }
+Chat { plain: "[Server] said by the server", spans: [Span { text: "[Server] said by the server", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], source: Player, sender: Some(ChatSender { name: "Server", display: "Server" }), content: Some(9..27), chat_type: Some("minecraft:say_command"), target: None, frame: 30 }
+Chat { plain: "<Steve> hi all", spans: [Span { text: "<Steve> hi all", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], source: Player, sender: Some(ChatSender { name: "Steve", display: "Steve" }), content: Some(8..14), chat_type: Some("minecraft:chat"), target: None, frame: 31 }
+Chat { plain: "Steve whispers to you: psst", spans: [Span { text: "Steve whispers to you: psst", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], source: Player, sender: Some(ChatSender { name: "Steve", display: "Steve" }), content: Some(23..27), chat_type: Some("minecraft:msg_command_incoming"), target: Some("Mvmcc"), frame: 32 }
+Vitals { health: 7.5, food: 18, frame: 97 }
+Died { message: [Span { text: "Mvmcc fell", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], frame: 98 }
+Respawned { frame: 99 }
+Suggestions { id: 4, start: 1, end: 3, matches: ["list"], frame: 100 }
+Status { text: "configuration", frame: 101 }
+Status { text: "play", frame: 103 }
+Players { names: ["Newcomer"], players: [Player { id: [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3], name: "Newcomer", spans: [Span { text: "Newcomer", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }] }], frame: 104 }
+Status { text: "connecting", frame: 0 }
+Status { text: "login", frame: 0 }
+Status { text: "configuration", frame: 3 }
+Kicked { reason: "Kicked by an operator", spans: [Span { text: "Kicked by an operator", color: None, bold: false, italic: false, underlined: false, strikethrough: false, hover: None, click: None }], key: Some("multiplayer.disconnect.kicked"), frame: 4 }

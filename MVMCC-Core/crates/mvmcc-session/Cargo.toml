@@ -1,0 +1,30 @@
+[package]
+name = "mvmcc-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Connects and runs one session"
+
+[features]
+default = []
+fault-injection = ["mvmcc-common/fault-injection", "mvmcc-v47/fault-injection", "mvmcc-v340/fault-injection", "mvmcc-v758/fault-injection", "mvmcc-v760/fault-injection", "mvmcc-v763/fault-injection", "mvmcc-v765/fault-injection", "mvmcc-v776/fault-injection", "mvmcc-v777/fault-injection", "mvmcc-v778/fault-injection"]
+
+[dependencies]
+log = "0.4"
+mvmcc-auth = { path = "../mvmcc-auth" }
+mvmcc-chat = { path = "../mvmcc-chat" }
+mvmcc-common = { path = "../mvmcc-common" }
+mvmcc-data = { path = "../mvmcc-data" }
+mvmcc-proto = { path = "../mvmcc-proto" }
+mvmcc-v47 = { path = "../mvmcc-v47" }
+mvmcc-v340 = { path = "../mvmcc-v340" }
+mvmcc-v758 = { path = "../mvmcc-v758" }
+mvmcc-v760 = { path = "../mvmcc-v760" }
+mvmcc-v763 = { path = "../mvmcc-v763" }
+mvmcc-v765 = { path = "../mvmcc-v765" }
+mvmcc-v776 = { path = "../mvmcc-v776" }
+mvmcc-v777 = { path = "../mvmcc-v777" }
+mvmcc-v778 = { path = "../mvmcc-v778" }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }

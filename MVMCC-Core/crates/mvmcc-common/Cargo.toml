@@ -1,0 +1,22 @@
+[package]
+name = "mvmcc-common"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "What every protocol shares: events, transport, sign-in"
+
+[features]
+default = []
+fault-injection = []
+
+[dependencies]
+log = "0.4"
+md-5 = "0.10"
+mvmcc-auth = { path = "../mvmcc-auth" }
+mvmcc-chat = { path = "../mvmcc-chat" }
+mvmcc-data = { path = "../mvmcc-data" }
+mvmcc-proto = { path = "../mvmcc-proto" }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }

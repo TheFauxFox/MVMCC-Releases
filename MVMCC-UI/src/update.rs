@@ -1,0 +1,339 @@
+//! Updates from GitHub Releases.
+//!
+//! At start (unless switched off in Settings) the newest release of the releases repo is
+//! looked up. If it is newer than this build, its exe is downloaded in the background,
+//! checked against the SHA-256 published beside it, and kept in `<data>/update/`.
+//! Nothing is installed until the user presses "Restart to update": the running exe is
+//! renamed aside (Windows allows that), the new one takes its name and is started. The
+//! old file is deleted at the next start.
+//!
+//! The checksum guards against a damaged or cut-off download. It comes from the same
+//! release as the exe, so it is not a signature.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::store;
+
+/// Where releases are published. `MVMCC_UPDATE_API` replaces it, for tests.
+const API: &str = "https://api.github.com/repos/TheFauxFox/MVMCC-Releases";
+const EXE: &str = "mvmcc-ui-windows-x64.exe";
+/// Far above any build; stops a wrong URL from filling the disk.
+const MAX_BYTES: usize = 200 * 1024 * 1024;
+
+/// This build's version, as `Cargo.toml` says.
+pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+
+/// A downloaded, verified build waiting for a restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ready {
+    pub version: String,
+    pub path: PathBuf,
+}
+
+/// Looks for a newer release and downloads it. `Ok(None)` when this build is current.
+pub async fn fetch() -> Result<Option<Ready>, String> {
+    let http = reqwest::Client::builder()
+        .user_agent(concat!("mvmcc-ui/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|err| err.to_string())?;
+    let api = std::env::var("MVMCC_UPDATE_API").unwrap_or_else(|_| API.to_string());
+    fetch_from(&http, &api, CURRENT, &dir()).await
+}
+
+fn dir() -> PathBuf {
+    store::data_dir().join("update")
+}
+
+async fn fetch_from(
+    http: &reqwest::Client,
+    api: &str,
+    current: &str,
+    into: &Path,
+) -> Result<Option<Ready>, String> {
+    let release: Value =
+        serde_json::from_slice(&get(http, &format!("{api}/releases/latest")).await?)
+            .map_err(|err| format!("release list: {err}"))?;
+    let tag = release["tag_name"].as_str().ok_or("release has no tag")?;
+    let version = tag.trim_start_matches('v');
+    if !newer(version, current) {
+        return Ok(None);
+    }
+    let asset = |name: &str| {
+        release["assets"]
+            .as_array()
+            .and_then(|assets| assets.iter().find(|a| a["name"] == name))
+            .and_then(|a| a["browser_download_url"].as_str())
+            .map(str::to_string)
+            .ok_or_else(|| format!("release {tag} has no {name}"))
+    };
+    let sum = String::from_utf8(get(http, &asset(&format!("{EXE}.sha256"))?).await?)
+        .map_err(|_| "checksum file is not text".to_string())?;
+    let wanted = checksum(&sum).ok_or("checksum file has no SHA-256")?;
+    let path = into.join(format!("mvmcc-ui-{version}.exe"));
+    // Left by an earlier run that was closed before restarting.
+    if fs::read(&path).is_ok_and(|bytes| hex(&Sha256::digest(bytes)) == wanted) {
+        return Ok(Some(Ready {
+            version: version.into(),
+            path,
+        }));
+    }
+    let bytes = get(http, &asset(EXE)?).await?;
+    let actual = hex(&Sha256::digest(&bytes));
+    if actual != wanted {
+        return Err(format!("{EXE} failed its checksum ({actual})"));
+    }
+    fs::create_dir_all(into).map_err(|err| format!("{}: {err}", into.display()))?;
+    fs::write(&path, &bytes).map_err(|err| format!("{}: {err}", path.display()))?;
+    log::info!("update {version} downloaded to {}", path.display());
+    Ok(Some(Ready {
+        version: version.into(),
+        path,
+    }))
+}
+
+/// Swaps the running exe for `ready`'s and starts it. The caller then exits.
+pub fn apply(ready: &Ready) -> Result<(), String> {
+    let current = std::env::current_exe().map_err(|err| err.to_string())?;
+    install(&current, &ready.path)?;
+    std::process::Command::new(&current)
+        .spawn()
+        .map_err(|err| format!("could not start the new version: {err}"))?;
+    Ok(())
+}
+
+/// The running exe moves aside and `new` is copied into its place; any failure puts it back.
+fn install(current: &Path, new: &Path) -> Result<(), String> {
+    let old = aside(current);
+    let _ = fs::remove_file(&old);
+    fs::rename(current, &old)
+        .map_err(|err| format!("could not move the running exe aside: {err}"))?;
+    if let Err(err) = fs::copy(new, current) {
+        let _ = fs::remove_file(current);
+        let _ = fs::rename(&old, current);
+        return Err(format!("could not put the new version in place: {err}"));
+    }
+    let _ = fs::remove_file(new);
+    Ok(())
+}
+
+fn aside(current: &Path) -> PathBuf {
+    let mut name = current.as_os_str().to_owned();
+    name.push(".old");
+    PathBuf::from(name)
+}
+
+/// Deletes what the last update left behind. Called at start.
+pub fn clean_up() {
+    if let Ok(current) = std::env::current_exe() {
+        let _ = fs::remove_file(aside(&current));
+    }
+}
+
+/// Whether `candidate` is a higher `major.minor.patch` than `current`. Anything that isn't
+/// plain numbers (a pre-release tag) never counts as newer.
+fn newer(candidate: &str, current: &str) -> bool {
+    let parts = |v: &str| -> Option<Vec<u64>> { v.split('.').map(|p| p.parse().ok()).collect() };
+    match (parts(candidate), parts(current)) {
+        (Some(a), Some(b)) => a > b,
+        _ => false,
+    }
+}
+
+/// The hex digest from `sha256sum`'s `<hex>  <name>` or a bare digest.
+fn checksum(text: &str) -> Option<String> {
+    let word = text.split_whitespace().next()?.to_ascii_lowercase();
+    (word.len() == 64 && word.bytes().all(|b| b.is_ascii_hexdigit())).then_some(word)
+}
+
+async fn get(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+    let response = http
+        .get(url)
+        .send()
+        .await
+        .map_err(|err| format!("could not reach the release server ({err})"))?;
+    if !response.status().is_success() {
+        return Err(format!("{url}: HTTP {}", response.status()));
+    }
+    if response
+        .content_length()
+        .is_some_and(|n| n as usize > MAX_BYTES)
+    {
+        return Err(format!("{url}: larger than expected"));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|err| format!("download interrupted ({err})"))?;
+    if bytes.len() > MAX_BYTES {
+        return Err(format!("{url}: larger than expected"));
+    }
+    Ok(bytes.to_vec())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn versions_compare_by_number() {
+        assert!(newer("0.2.0", "0.1.0"));
+        assert!(newer("0.10.0", "0.9.9"));
+        assert!(newer("1.0.0", "0.99.99"));
+        assert!(!newer("0.1.0", "0.1.0"));
+        assert!(!newer("0.1.0", "0.2.0"));
+        assert!(!newer("0.2.0-beta", "0.1.0"));
+        assert!(!newer("", "0.1.0"));
+    }
+
+    #[test]
+    fn checksum_files_are_read_either_way() {
+        let digest = "a".repeat(64);
+        assert_eq!(
+            checksum(&format!("{digest}  {EXE}\n")),
+            Some(digest.clone())
+        );
+        assert_eq!(checksum(&digest.to_uppercase()), Some(digest));
+        assert_eq!(checksum("not a hash"), None);
+        assert_eq!(checksum(""), None);
+    }
+
+    #[test]
+    fn install_swaps_files_and_undoes_a_failure() {
+        let dir = tempdir("install");
+        let current = dir.join("app.exe");
+        let new = dir.join("new.exe");
+        fs::write(&current, "old").unwrap();
+        fs::write(&new, "new").unwrap();
+        install(&current, &new).unwrap();
+        assert_eq!(fs::read_to_string(&current).unwrap(), "new");
+        assert_eq!(fs::read_to_string(aside(&current)).unwrap(), "old");
+        assert!(!new.exists());
+        // The new file is missing: the exe must come back as it was.
+        let current = dir.join("other.exe");
+        fs::write(&current, "keep").unwrap();
+        assert!(install(&current, &dir.join("missing.exe")).is_err());
+        assert_eq!(fs::read_to_string(&current).unwrap(), "keep");
+    }
+
+    /// A release server on localhost: `build` is given its address and returns the files by
+    /// path; anything else is a 404.
+    async fn serve(build: impl FnOnce(&str) -> HashMap<String, Vec<u8>>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let files = build(&base);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let files = files.clone();
+                tokio::spawn(async move {
+                    let mut buffer = vec![0; 4096];
+                    let n = stream.read(&mut buffer).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buffer[..n]).to_string();
+                    let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
+                    let (status, body) = match files.get(&path) {
+                        Some(body) => ("200 OK", body.clone()),
+                        None => ("404 Not Found", Vec::new()),
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status}
+Content-Length: {}
+Connection: close
+
+",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                });
+            }
+        });
+        base
+    }
+
+    fn release(base: &str, tag: &str, exe: &[u8], digest: &str) -> HashMap<String, Vec<u8>> {
+        let json = serde_json::json!({
+            "tag_name": tag,
+            "assets": [
+                { "name": EXE, "browser_download_url": format!("{base}/exe") },
+                { "name": format!("{EXE}.sha256"), "browser_download_url": format!("{base}/sum") },
+            ],
+        });
+        HashMap::from([
+            (
+                "/releases/latest".to_string(),
+                json.to_string().into_bytes(),
+            ),
+            ("/exe".to_string(), exe.to_vec()),
+            (
+                "/sum".to_string(),
+                format!("{digest}  {EXE}\n").into_bytes(),
+            ),
+        ])
+    }
+
+    fn tempdir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mvmcc-update-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_newer_release_is_downloaded_and_checked() {
+        let exe = b"pretend this is an exe".to_vec();
+        let digest = hex(&Sha256::digest(&exe));
+        let url = serve(|base| release(base, "v0.9.0", &exe, &digest)).await;
+        let into = tempdir("good");
+        let http = reqwest::Client::new();
+
+        let ready = fetch_from(&http, &url, "0.1.0", &into)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ready.version, "0.9.0");
+        assert_eq!(fs::read(&ready.path).unwrap(), exe);
+        // Asked again with the file already there, it is reused.
+        let again = fetch_from(&http, &url, "0.1.0", &into)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(again, ready);
+        // Already current, or ahead: nothing to do.
+        assert_eq!(fetch_from(&http, &url, "0.9.0", &into).await.unwrap(), None);
+        assert_eq!(fetch_from(&http, &url, "1.0.0", &into).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_download_that_fails_its_checksum_is_not_kept() {
+        let into = tempdir("bad");
+        let url = serve(|base| release(base, "v0.9.0", b"tampered", &"0".repeat(64))).await;
+        let err = fetch_from(&reqwest::Client::new(), &url, "0.1.0", &into)
+            .await
+            .unwrap_err();
+        assert!(err.contains("checksum"), "{err}");
+        assert!(fs::read_dir(&into).unwrap().next().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_missing_release_is_an_error_not_a_panic() {
+        let url = serve(|_| HashMap::new()).await;
+        let err = fetch_from(&reqwest::Client::new(), &url, "0.1.0", &tempdir("none"))
+            .await
+            .unwrap_err();
+        assert!(err.contains("404"), "{err}");
+    }
+}

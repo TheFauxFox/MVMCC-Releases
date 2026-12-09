@@ -1,0 +1,19 @@
+[package]
+name = "mvmcc-headless"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Join one offline Minecraft server and chat from the terminal"
+
+[[bin]]
+name = "mvmcc-headless"
+path = "src/main.rs"
+
+[dependencies]
+mvmcc-auth = { path = "../../crates/mvmcc-auth" }
+mvmcc-core = { path = "../../crates/mvmcc-core", features = ["fault-injection"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt-multi-thread", "sync", "time"] }

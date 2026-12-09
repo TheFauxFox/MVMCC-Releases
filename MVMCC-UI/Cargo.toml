@@ -1,0 +1,32 @@
+[package]
+name = "mvmcc-ui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Desktop chat window for MVMCC"
+
+[dependencies]
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "tokio", "image", "advanced"] }
+mvmcc-core = { path = "../MVMCC-Core/crates/mvmcc-core" }
+mvmcc-auth = { path = "../MVMCC-Core/crates/mvmcc-auth" }
+mvmcc-chat = { path = "../MVMCC-Core/crates/mvmcc-chat" }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+flate2 = "1"
+log = { version = "0.4", features = ["std"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
+chacha20poly1305 = "0.10"
+sha1 = "0.10"
+sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.8"
+windows-registry = "0.6"
+
+[dev-dependencies]
+iced_test = "0.14"

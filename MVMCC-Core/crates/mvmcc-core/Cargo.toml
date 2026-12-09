@@ -1,0 +1,17 @@
+[package]
+name = "mvmcc-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Public client API"
+
+[features]
+default = []
+fault-injection = ["mvmcc-session/fault-injection"]
+
+[dependencies]
+mvmcc-chat = { path = "../mvmcc-chat" }
+mvmcc-data = { path = "../mvmcc-data" }
+mvmcc-session = { path = "../mvmcc-session" }
+tokio = { version = "1", features = ["sync"] }
