@@ -1088,7 +1088,7 @@ fn a_stay_active_command_runs_only_after_a_quiet_spell() {
     let (mut app, id) = joined_tab();
     let index = app.server_index("127.0.0.1:25565").unwrap();
     let _ = app.update(Message::ShowServerOptions(index));
-    assert_eq!(app.stay_every_draft, "30");
+    assert_eq!(app.stay_every_draft, "300");
     let _ = app.update(Message::StayActive(true));
     // Switched on, the command is there to see.
     assert_eq!(app.settings.servers[index].stay_active_command, "/list");
@@ -1129,5 +1129,5 @@ fn a_stay_active_command_runs_only_after_a_quiet_spell() {
 
     // Out of range is held to it.
     assert_eq!(store::stay_active_secs(1), 5);
-    assert_eq!(store::stay_active_secs(0), 30);
+    assert_eq!(store::stay_active_secs(0), 300);
 }

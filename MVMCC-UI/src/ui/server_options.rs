@@ -219,8 +219,8 @@ pub(super) fn stay_active_rows<'a>(
     let mut rows = column![setting(
         "Stay active",
         "Try to keep the server from kicking you for being idle: after a quiet spell, MVMCC \
-         runs the command below. That is all it does. Some servers forbid anti-AFK, and \
-         some AFK plugins look for movement, so check the rules first.",
+         runs the command below. That is all it does, so wait less than the server's idle \
+         limit. Some servers forbid anti-AFK, and some AFK plugins look for movement, so check the rules first.",
         toggle(on, toggled),
         None,
     )];
@@ -234,7 +234,7 @@ pub(super) fn stay_active_rows<'a>(
         .filter(|secs| STAY_ACTIVE_SECS.contains(secs));
     let mut interval = row![
         text("Every").size(13).width(80),
-        text_input("30", every_draft)
+        text_input("300", every_draft)
             .on_input(every)
             .padding([7, 10])
             .size(13)

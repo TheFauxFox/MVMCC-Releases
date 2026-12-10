@@ -239,10 +239,10 @@ impl SavedServer {
     }
 }
 
-/// Anti-AFK's interval: how long a server's setting may be, and its default, which is
-/// well inside vanilla's shortest idle timeout (1 minute).
+/// Stay active's interval: how long a server's setting may be, and its default. A server
+/// whose idle limit is shorter than the default needs a shorter setting.
 pub const STAY_ACTIVE_SECS: std::ops::RangeInclusive<u32> = 5..=3600;
-pub const STAY_ACTIVE_DEFAULT_SECS: u32 = 30;
+pub const STAY_ACTIVE_DEFAULT_SECS: u32 = 300;
 /// A command every server has, that any player may run and that changes nothing.
 pub const STAY_ACTIVE_DEFAULT_COMMAND: &str = "/list";
 
@@ -613,6 +613,6 @@ mod tests {
         let run = server
             .stay_active_run()
             .map(|(command, every)| (command, every.as_secs()));
-        assert_eq!(run, Some(("/list", 30)));
+        assert_eq!(run, Some(("/list", 300)));
     }
 }
