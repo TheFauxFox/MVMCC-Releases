@@ -1,8 +1,7 @@
 //! Encryption for secrets kept in the data folder.
 //!
-//! One random 256-bit key lives in the OS credential store: Credential Manager on
-//! Windows, Keychain on macOS, Secret Service on Linux. Files are sealed with
-//! ChaCha20-Poly1305 under that key.
+//! One random 256-bit key lives in the OS credential store (Credential Manager on
+//! Windows). Files are sealed with ChaCha20-Poly1305 under that key.
 //!
 //! Only the key goes in the store, not the files: Windows caps a credential at
 //! 2560 bytes and an account file (tokens plus an RSA key) is bigger than that.

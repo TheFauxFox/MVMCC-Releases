@@ -15,6 +15,7 @@ import { mockHosts, trustMock } from "../servers/legacy-auth.ts";
 import { FAMILY } from "../servers/legacy-versions.ts";
 import { MODERN, TABLED } from "../servers/modern-versions.ts";
 import { fetchJar, freePort, javaMajor, launch, prepareRun, stopServer, waitUntilDone } from "../servers/vanilla.ts";
+import { buildHeadless } from "../lib/headless.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const core = process.env.MVMCC_CORE ?? path.resolve(root, "..", "MVMCC-Core");
@@ -345,16 +346,6 @@ function exited(child: ChildProcess): Promise<void> {
       clearTimeout(timer);
       resolve();
     });
-  });
-}
-
-function buildHeadless(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = spawn("cargo", ["build", "-p", "mvmcc-headless", "--manifest-path", path.join(core, "Cargo.toml")], {
-      stdio: "inherit",
-    });
-    child.once("error", reject);
-    child.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`cargo build exited ${code}`))));
   });
 }
 

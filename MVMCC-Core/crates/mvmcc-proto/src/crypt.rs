@@ -2,10 +2,9 @@ use aes::Aes128;
 use cfb8::cipher::inout::InOutBuf;
 use cfb8::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use cfb8::{Decryptor, Encryptor};
-use rand::rngs::OsRng;
 use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePublicKey};
-use rsa::signature::{SignatureEncoding, Signer};
-use rsa::{pkcs1v15::SigningKey, Pkcs1v15Encrypt, RsaPrivateKey, RsaPublicKey};
+use rsa::signature::{RandomizedSigner, SignatureEncoding};
+use rsa::{pkcs1v15::SigningKey, Pkcs1v15Encrypt, PrivateKey, PublicKey};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
@@ -46,14 +45,14 @@ impl AesCfb8Decrypt {
 }
 
 pub struct PlayerKey {
-    key: RsaPrivateKey,
+    key: PrivateKey,
     spki: Vec<u8>,
 }
 
 impl PlayerKey {
     pub fn from_minecraft_pem(pem: &str) -> Result<Self, ProtoError> {
         let der = pem_base64(pem)?;
-        let key = RsaPrivateKey::from_pkcs8_der(&der).map_err(|_| ProtoError::BadRsa)?;
+        let key = PrivateKey::from_pkcs8_der(&der).map_err(|_| ProtoError::BadRsa)?;
         let spki = key
             .to_public_key()
             .to_public_key_der()
@@ -64,7 +63,7 @@ impl PlayerKey {
     }
 
     pub fn generate() -> Result<Self, ProtoError> {
-        let key = RsaPrivateKey::new(&mut OsRng, 2048).map_err(|_| ProtoError::BadRsa)?;
+        let key = PrivateKey::new(&mut rand::rng(), 2048).map_err(|_| ProtoError::BadRsa)?;
         let spki = key
             .to_public_key()
             .to_public_key_der()
@@ -80,7 +79,9 @@ impl PlayerKey {
 
     pub fn sign(&self, data: &[u8]) -> Result<[u8; 256], ProtoError> {
         let signer = SigningKey::<Sha256>::new(self.key.clone());
-        let signature = signer.sign(data);
+        // Blinded, so how long signing takes says nothing about the key. The signature
+        // is the same either way: PKCS#1 v1.5 is deterministic.
+        let signature = signer.sign_with_rng(&mut rand::rng(), data);
         let bytes = signature.to_vec();
         let array: [u8; 256] = bytes.try_into().map_err(|_| ProtoError::BadRsa)?;
         Ok(array)
@@ -88,9 +89,8 @@ impl PlayerKey {
 }
 
 pub fn random_bytes_16() -> [u8; 16] {
-    use rand::RngCore;
     let mut secret = [0u8; 16];
-    OsRng.fill_bytes(&mut secret);
+    rand::fill(&mut secret);
     secret
 }
 
@@ -140,8 +140,8 @@ fn pem_base64(pem: &str) -> Result<Vec<u8>, ProtoError> {
 }
 
 pub fn rsa_pkcs1_encrypt(spki: &[u8], data: &[u8]) -> Result<Vec<u8>, ProtoError> {
-    let key = RsaPublicKey::from_public_key_der(spki).map_err(|_| ProtoError::BadRsa)?;
-    key.encrypt(&mut OsRng, Pkcs1v15Encrypt, data)
+    let key = PublicKey::from_public_key_der(spki).map_err(|_| ProtoError::BadRsa)?;
+    key.encrypt(&mut rand::rng(), Pkcs1v15Encrypt, data)
         .map_err(|_| ProtoError::BadRsa)
 }
 

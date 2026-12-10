@@ -39,6 +39,11 @@ pub fn data_dir() -> PathBuf {
     PathBuf::from(home).join(".local/share/mvmcc")
 }
 
+/// `bytes` as lowercase hex.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn accounts_dir() -> PathBuf {
     data_dir().join("accounts")
 }

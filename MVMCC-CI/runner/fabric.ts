@@ -15,20 +15,13 @@ import {
   stopServer,
   waitUntilDone,
 } from "../servers/vanilla.ts";
-import { completeLines } from "../lib/events.ts";
 import { runDirectCommands } from "../lib/signed-commands.ts";
+import { buildHeadless, exitCode, HEADLESS } from "../lib/headless.ts";
+import { type Step, nextStep, send, waitForPlayer } from "../lib/scripted-run.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const core = process.env.MVMCC_CORE ?? path.resolve(root, "..", "MVMCC-Core");
 const password = "mvmcc-ci";
 const name = "Mvmcc";
-
-interface Step {
-  step: number;
-  action: string;
-  pass: boolean;
-  evidence: { decoded?: string; json?: string; ping?: number } | null;
-}
 
 interface RunState {
   steps: Step[];
@@ -80,7 +73,7 @@ async function main(): Promise<void> {
   const saw = (token: string) => decoded.some((text) => text.includes(token));
   const list = state.rcon.find((row) => row.command === "list")?.reply ?? "";
   // The same jar again in online mode, for signed commands.
-  const bin = path.join(core, "target", process.platform === "win32" ? "debug/mvmcc-headless.exe" : "debug/mvmcc-headless");
+  const bin = HEADLESS;
   const commands = await runDirectCommands(jar, path.join(root, "work", `fabric-online-${VANILLA.protocol}`), bin);
   const pass =
     commands.pass &&
@@ -141,11 +134,7 @@ async function drive(
   const conformancePath = path.join(work, "conformance.json");
   await writeFile(scenarioPath, JSON.stringify(scenarioFor(gamePort), null, 2));
   await writeFile(eventsPath, "");
-  const bin = path.join(
-    core,
-    "target",
-    process.platform === "win32" ? "debug/mvmcc-headless.exe" : "debug/mvmcc-headless",
-  );
+  const bin = HEADLESS;
   const headless = spawn(bin, ["conformance", scenarioPath, "--out", conformancePath, "--events", eventsPath], {
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -163,7 +152,7 @@ async function drive(
 
   await nextStep(eventsPath, state, 20_000);
   await nextStep(eventsPath, state, 30_000);
-  state.rcon.push({ command: "list", reply: await waitForPlayer(rcon) });
+  state.rcon.push({ command: "list", reply: await waitForPlayer(rcon, name) });
   state.rcon.push(await send(rcon, `tellraw ${name} {"text":"ci-tellraw"}`));
   await nextStep(eventsPath, state, 20_000);
   state.rcon.push(await send(rcon, "say ci-say"));
@@ -189,69 +178,6 @@ function scenarioFor(port: number) {
       { expect: "chat", contains: "hello from mvmcc", timeout_ms: 15_000 },
     ],
   };
-}
-
-async function waitForPlayer(rcon: Rcon): Promise<string> {
-  const started = Date.now();
-  let reply = "";
-  while (Date.now() - started < 10_000) {
-    reply = await rcon.command("list");
-    if (reply.includes(name)) {
-      return reply;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-  throw new Error(`player ${name} did not appear in list: ${reply}`);
-}
-
-async function send(rcon: Rcon, command: string): Promise<{ command: string; reply: string }> {
-  return { command, reply: await rcon.command(command) };
-}
-
-async function nextStep(eventsPath: string, state: RunState, timeoutMs: number): Promise<void> {
-  const index = state.steps.length;
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
-    const text = await readFile(eventsPath, "utf8").catch(() => "");
-    const row = completeLines<Step>(text)
-      .find((item) => item.step === index);
-    if (row) {
-      state.steps.push(row);
-      if (!row.pass) {
-        throw new Error(`step ${index} ${row.action} failed`);
-      }
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-  throw new Error(`timed out waiting for step ${index}`);
-}
-
-function exitCode(child: ChildProcess): Promise<number> {
-  return new Promise((resolve, reject) => {
-    if (child.exitCode !== null) {
-      resolve(child.exitCode);
-      return;
-    }
-    child.once("error", reject);
-    child.once("exit", (code) => resolve(code ?? 1));
-  });
-}
-
-function buildHeadless(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = spawn("cargo", ["build", "-p", "mvmcc-headless", "--manifest-path", path.join(core, "Cargo.toml")], {
-      stdio: "inherit",
-    });
-    child.once("error", reject);
-    child.once("exit", (code) => {
-      if (code === 0) {
-        resolve();
-        return;
-      }
-      reject(new Error(`cargo build exited ${code}`));
-    });
-  });
 }
 
 main().catch((err: unknown) => {

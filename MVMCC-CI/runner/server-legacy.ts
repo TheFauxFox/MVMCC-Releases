@@ -24,6 +24,7 @@ import { PAPER_1_8_8, ensurePaperPatched } from "../servers/paper.ts";
 import { waitForStatus } from "../lib/status.ts";
 import { fetchJar, freePort, javaMajor, launch, prepareRun, stopServer, waitUntilDone } from "../servers/vanilla.ts";
 import { ensureVelocityJar } from "../servers/velocity.ts";
+import { buildHeadless } from "../lib/headless.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const core = process.env.MVMCC_CORE ?? path.resolve(root, "..", "MVMCC-Core");
@@ -402,16 +403,6 @@ async function ensureJar(): Promise<string> {
   // This release's pin, passed straight in: `servers/vanilla.ts` is imported above, so its
   // `VANILLA` (read from the environment at load) is already the newest release.
   return fetchJar(path.join(root, ".cache"), JAR);
-}
-
-function buildHeadless(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = spawn("cargo", ["build", "-p", "mvmcc-headless", "--manifest-path", path.join(core, "Cargo.toml")], {
-      stdio: "inherit",
-    });
-    child.once("error", reject);
-    child.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`cargo build exited ${code}`))));
-  });
 }
 
 async function main(): Promise<void> {

@@ -10,8 +10,8 @@ description = "Minecraft framing, VarInt, NBT, zlib, and AES-CFB8"
 aes = "0.8"
 cfb8 = "0.8"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
-rand = "0.8"
-rsa = "0.9"
+rand = "0.10"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 sha1 = "0.10"
-sha2 = { version = "0.10", features = ["oid"] }
+sha2 = { version = "0.11", features = ["oid"] }
 thiserror = "2"

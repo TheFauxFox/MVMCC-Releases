@@ -3,7 +3,7 @@
 //   Mvmcc  turns anti-AFK on: it must still be there, and chat afterwards.
 //   Idler  leaves it off: the server must kick it for idling. Without this half the
 //          test couldn't fail: it proves the server would have kicked an idle client.
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,9 +20,9 @@ import {
   stopServer,
   waitUntilDone,
 } from "../servers/vanilla.ts";
+import { buildHeadless, waitExit, HEADLESS } from "../lib/headless.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const core = process.env.MVMCC_CORE ?? path.resolve(root, "..", "MVMCC-Core");
 const password = "mvmcc-ci";
 /** Idle timeout is 60 s; stay silent well past it. */
 const SILENCE_MS = 100_000;
@@ -75,7 +75,7 @@ async function main(): Promise<void> {
   try {
     await waitUntilDone(server, 90_000);
     await waitForStatus(gamePort);
-    const bin = path.join(core, "target", process.platform === "win32" ? "debug/mvmcc-headless.exe" : "debug/mvmcc-headless");
+    const bin = HEADLESS;
     await Promise.all(
       runs.map(async (run) => {
         const scenarioPath = path.join(work, `${run.name}.json`);
@@ -136,30 +136,6 @@ async function main(): Promise<void> {
     console.log(JSON.stringify(out, null, 2));
     process.exitCode = 1;
   }
-}
-
-function waitExit(child: ChildProcess, timeoutMs: number): Promise<void> {
-  return new Promise((resolve) => {
-    if (child.exitCode !== null) {
-      resolve();
-      return;
-    }
-    const timer = setTimeout(() => resolve(), timeoutMs);
-    child.once("exit", () => {
-      clearTimeout(timer);
-      resolve();
-    });
-  });
-}
-
-function buildHeadless(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = spawn("cargo", ["build", "-p", "mvmcc-headless", "--manifest-path", path.join(core, "Cargo.toml")], {
-      stdio: "inherit",
-    });
-    child.once("error", reject);
-    child.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`cargo build exited ${code}`))));
-  });
 }
 
 main().catch((err: unknown) => {

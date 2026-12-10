@@ -12,10 +12,12 @@ use mvmcc_core::LangTable;
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 
-use crate::store;
+use crate::store::{self, hex};
 
 const MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const OBJECTS: &str = "https://resources.download.minecraft.net";
+/// Far above any of Mojang's manifests or language files.
+const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 /// One entry in the language picker. `code: None` is the built-in English.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,15 +137,9 @@ async fn get(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
     if !response.status().is_success() {
         return Err(format!("{url}: HTTP {}", response.status()));
     }
-    response
-        .bytes()
+    crate::http::read_capped(response, MAX_BYTES)
         .await
-        .map(|b| b.to_vec())
-        .map_err(|err| format!("download interrupted ({err})"))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+        .map_err(|err| format!("{url}: {err}"))
 }
 
 #[cfg(test)]

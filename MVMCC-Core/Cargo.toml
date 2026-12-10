@@ -26,7 +26,10 @@ edition = "2021"
 license = "MIT"
 publish = false
 
-# RSA signing unoptimised takes tens of milliseconds, which makes the CI scenarios
-# that sign thousands of messages take minutes.
-[profile.dev.package.num-bigint-dig]
+# Unoptimised, generating an RSA key takes long enough to time a login out, and signing
+# thousands of messages (the CI scenarios) takes minutes.
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
+[profile.dev.package.crypto-primes]
 opt-level = 3

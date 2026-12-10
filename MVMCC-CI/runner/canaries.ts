@@ -15,9 +15,9 @@ import {
   waitUntilDone,
 } from "../servers/vanilla.ts";
 import { waitForStatus } from "../lib/status.ts";
+import { buildHeadless, HEADLESS } from "../lib/headless.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const core = process.env.MVMCC_CORE ?? path.resolve(root, "..", "MVMCC-Core");
 const password = "mvmcc-ci";
 const name = "Mvmcc";
 
@@ -104,7 +104,7 @@ async function runFault(work: string, gamePort: number, fault: (typeof faults)[n
   const scenarioPath = path.join(work, `${fault}.json`);
   const outPath = path.join(work, `${fault}-results.json`);
   await writeFile(scenarioPath, JSON.stringify(scenario(gamePort, fault), null, 2));
-  const bin = path.join(core, "target", process.platform === "win32" ? "debug/mvmcc-headless.exe" : "debug/mvmcc-headless");
+  const bin = HEADLESS;
   const child = spawn(bin, ["conformance", scenarioPath, "--out", outPath, "--fault", fault], {
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -204,7 +204,7 @@ async function runOnlineFault(
     JSON.stringify({ server: `127.0.0.1:${gamePort}`, name, services, steps }, null, 2),
   );
   const logStart = (await serverLog(work)).length;
-  const bin = path.join(core, "target", process.platform === "win32" ? "debug/mvmcc-headless.exe" : "debug/mvmcc-headless");
+  const bin = HEADLESS;
   const child = spawn(bin, ["conformance", scenarioPath, "--out", outPath, "--fault", fault], {
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -263,22 +263,6 @@ function exitCode(child: ChildProcess): Promise<number> {
       clearTimeout(timer);
       // Killed by a signal: not a clean failure either.
       resolve(code ?? 128);
-    });
-  });
-}
-
-function buildHeadless(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = spawn("cargo", ["build", "-p", "mvmcc-headless", "--manifest-path", path.join(core, "Cargo.toml")], {
-      stdio: "inherit",
-    });
-    child.once("error", reject);
-    child.once("exit", (code) => {
-      if (code === 0) {
-        resolve();
-        return;
-      }
-      reject(new Error(`cargo build exited ${code}`));
     });
   });
 }

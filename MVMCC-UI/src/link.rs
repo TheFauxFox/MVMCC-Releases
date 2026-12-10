@@ -456,7 +456,7 @@ async fn drive(mut cmds: UnboundedReceiver<LinkCmd>, out: Out) {
                                 players
                                     .into_iter()
                                     .map(|p| ListedPlayer {
-                                        id: hex(&p.id),
+                                        id: store::hex(&p.id),
                                         name: p.name,
                                         spans: p.spans,
                                     })
@@ -724,10 +724,6 @@ async fn fetch_png(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, String>
     Ok(bytes.to_vec())
 }
 
-pub fn hex(id: &[u8; 16]) -> String {
-    id.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn dashed(id: &str) -> String {
     if id.len() != 32 {
         return id.to_string();
@@ -813,6 +809,6 @@ mod tests {
             dashed("a521fdba1d6c3812b36441fd7df928ca"),
             "a521fdba-1d6c-3812-b364-41fd7df928ca"
         );
-        assert_eq!(hex(&[0xab; 16]).len(), 32);
+        assert_eq!(store::hex(&[0xab; 16]).len(), 32);
     }
 }

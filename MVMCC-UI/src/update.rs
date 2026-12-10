@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::store;
+use crate::store::{self, hex};
 
 /// Where releases are published. In debug builds `MVMCC_UPDATE_API` replaces it, for
 /// tests; a release build always asks GitHub, so no environment variable can point it at
@@ -192,10 +192,6 @@ async fn get(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
     crate::http::read_capped(response, MAX_BYTES)
         .await
         .map_err(|err| format!("{url}: {err}"))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

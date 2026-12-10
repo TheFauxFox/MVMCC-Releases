@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,7 @@ import {
 } from "../servers/vanilla.ts";
 import { completeLines } from "../lib/events.ts";
 import { waitForStatus } from "../lib/status.ts";
+import { buildHeadless, waitExit, HEADLESS } from "../lib/headless.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const core = process.env.MVMCC_CORE ?? path.resolve(root, "..", "MVMCC-Core");
@@ -72,7 +73,7 @@ async function main(): Promise<void> {
       ),
     );
     await writeFile(eventsPath, "");
-    const bin = path.join(core, "target", process.platform === "win32" ? "debug/mvmcc-headless.exe" : "debug/mvmcc-headless");
+    const bin = HEADLESS;
     const headless = spawn(bin, ["conformance", scenarioPath, "--out", outPath, "--events", eventsPath], {
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -132,36 +133,6 @@ async function readSteps(eventsPath: string, count: number, timeoutMs: number): 
   }
   const text = await readFile(eventsPath, "utf8").catch(() => "");
   return completeLines<Step>(text);
-}
-
-function waitExit(child: ChildProcess, timeoutMs: number): Promise<void> {
-  return new Promise((resolve) => {
-    if (child.exitCode !== null) {
-      resolve();
-      return;
-    }
-    const timer = setTimeout(() => resolve(), timeoutMs);
-    child.once("exit", () => {
-      clearTimeout(timer);
-      resolve();
-    });
-  });
-}
-
-function buildHeadless(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = spawn("cargo", ["build", "-p", "mvmcc-headless", "--manifest-path", path.join(core, "Cargo.toml")], {
-      stdio: "inherit",
-    });
-    child.once("error", reject);
-    child.once("exit", (code) => {
-      if (code === 0) {
-        resolve();
-        return;
-      }
-      reject(new Error(`cargo build exited ${code}`));
-    });
-  });
 }
 
 main().catch((err: unknown) => {

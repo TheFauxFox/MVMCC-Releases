@@ -22,13 +22,13 @@ import {
   waitUntilDone,
 } from "../servers/vanilla.ts";
 import { ensureVelocityJar, resolvedVelocity } from "../servers/velocity.ts";
-import { completeLines } from "../lib/events.ts";
 import { commandSteps, commandsInLog } from "../lib/signed-commands.ts";
+import { buildHeadless, exitCode, HEADLESS } from "../lib/headless.ts";
+import { nextStep } from "../lib/scripted-run.ts";
+import { writeProxy, lineWith, waitForLog, stopProxy, logTail, FORWARDING_SECRET } from "../lib/velocity-proxy.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const core = process.env.MVMCC_CORE ?? path.resolve(root, "..", "MVMCC-Core");
 const password = "mvmcc-ci";
-const secret = "mvmcc-velocity-secret";
 const name = "Mvmcc";
 
 interface Step {
@@ -66,8 +66,8 @@ async function main(): Promise<void> {
   const lobbyDir = path.join(work, "lobby");
   const survivalDir = path.join(work, "survival");
   const proxyDir = path.join(work, "proxy");
-  await prepareFabricBackend(lobbyDir, lobbyPort, lobbyRcon, secret, proxyMod, fabricApi);
-  await prepareFabricBackend(survivalDir, survivalPort, survivalRcon, secret, proxyMod, fabricApi);
+  await prepareFabricBackend(lobbyDir, lobbyPort, lobbyRcon, FORWARDING_SECRET, proxyMod, fabricApi);
+  await prepareFabricBackend(survivalDir, survivalPort, survivalRcon, FORWARDING_SECRET, proxyMod, fabricApi);
   await writeProxy(proxyDir, proxyPort, lobbyPort, survivalPort);
 
   const lobby = launch(fabricJar, lobbyDir, jvm);
@@ -164,77 +164,6 @@ async function main(): Promise<void> {
   }
 }
 
-async function writeProxy(dir: string, proxyPort: number, lobbyPort: number, survivalPort: number): Promise<void> {
-  await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, "forwarding.secret"), secret);
-  await writeFile(path.join(dir, "velocity.toml"), velocityToml(proxyPort, lobbyPort, survivalPort));
-}
-
-function velocityToml(proxyPort: number, lobbyPort: number, survivalPort: number): string {
-  return `config-version = "2.9"
-bind = "127.0.0.1:${proxyPort}"
-motd = "mvmcc-ci"
-show-max-players = 20
-online-mode = true
-force-key-authentication = false
-prevent-client-proxy-connections = false
-player-info-forwarding-mode = "modern"
-forwarding-secret-file = "forwarding.secret"
-announce-forge = false
-kick-existing-players = false
-sample-players-in-ping = false
-enable-player-address-logging = true
-
-[ping-passthrough]
-version = false
-players = false
-description = false
-favicon = false
-modinfo = false
-
-[packet-limiter]
-interval = 7
-packets-per-second = -1
-bytes-per-second = -1
-decompressed-bytes-per-second = 5242880
-
-[servers]
-lobby = "127.0.0.1:${lobbyPort}"
-survival = "127.0.0.1:${survivalPort}"
-try = ["lobby"]
-
-[forced-hosts]
-
-[advanced]
-compression-threshold = 256
-compression-level = -1
-login-ratelimit = 0
-connection-timeout = 5000
-read-timeout = 30000
-haproxy-protocol = false
-tcp-fast-open = false
-bungee-plugin-message-channel = true
-show-ping-requests = false
-failover-on-unexpected-server-disconnect = true
-announce-proxy-commands = true
-log-command-executions = true
-log-player-connections = true
-accepts-transfers = false
-enable-reuse-port = false
-command-rate-limit = 0
-forward-commands-if-rate-limited = true
-kick-after-rate-limited-commands = 0
-tab-complete-rate-limit = 0
-kick-after-rate-limited-tab-completes = 0
-
-[query]
-enabled = false
-port = ${proxyPort}
-map = "Velocity"
-show-plugins = false
-`;
-}
-
 async function prepareFabricBackend(
   dir: string,
   gamePort: number,
@@ -267,7 +196,7 @@ async function drive(
   const conformancePath = path.join(work, "conformance.json");
   await writeFile(scenarioPath, JSON.stringify(scenarioFor(proxyPort, mock.origin), null, 2));
   await writeFile(eventsPath, "");
-  const bin = path.join(core, "target", process.platform === "win32" ? "debug/mvmcc-headless.exe" : "debug/mvmcc-headless");
+  const bin = HEADLESS;
   const headless = spawn(bin, ["conformance", scenarioPath, "--out", conformancePath, "--events", eventsPath], {
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -311,108 +240,8 @@ function scenarioFor(port: number, services: string) {
   };
 }
 
-function lineWith(log: string, text: string): string | null {
-  return log.split(/\r?\n/).find((line) => line.includes(text)) ?? null;
-}
-
-function waitForLog(child: ChildProcess, needle: string, timeoutMs: number): Promise<void> {
-  return new Promise((resolve, reject) => {
-    let log = "";
-    const timer = setTimeout(() => {
-      reject(new Error(`velocity did not log "${needle}" within ${timeoutMs}ms\n${log.slice(-2000)}`));
-    }, timeoutMs);
-    const onData = (chunk: Buffer) => {
-      log += chunk.toString("utf8");
-      if (log.includes(needle)) {
-        clearTimeout(timer);
-        resolve();
-      }
-    };
-    child.stdout?.on("data", onData);
-    child.stderr?.on("data", onData);
-    child.once("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`velocity exited ${code} before ${needle}\n${log.slice(-2000)}`));
-    });
-  });
-}
-
-async function stopProxy(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.killed) {
-    return;
-  }
-  child.stdin?.write("shutdown\n");
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      child.kill();
-      resolve();
-    }, 15_000);
-    child.once("exit", () => {
-      clearTimeout(timer);
-      resolve();
-    });
-  });
-}
-
-async function nextStep(eventsPath: string, state: RunState, timeoutMs: number): Promise<void> {
-  const index = state.steps.length;
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
-    const text = await readFile(eventsPath, "utf8").catch(() => "");
-    const row = completeLines<Step>(text)
-      .find((item) => item.step === index);
-    if (row) {
-      state.steps.push(row);
-      if (!row.pass) {
-        throw new Error(`step ${index} ${row.action} failed`);
-      }
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-  throw new Error(`timed out waiting for step ${index}`);
-}
-
-function exitCode(child: ChildProcess): Promise<number> {
-  return new Promise((resolve, reject) => {
-    if (child.exitCode !== null) {
-      resolve(child.exitCode);
-      return;
-    }
-    child.once("error", reject);
-    child.once("exit", (code) => resolve(code ?? 1));
-  });
-}
-
-function buildHeadless(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = spawn("cargo", ["build", "-p", "mvmcc-headless", "--manifest-path", path.join(core, "Cargo.toml")], {
-      stdio: "inherit",
-    });
-    child.once("error", reject);
-    child.once("exit", (code) => {
-      if (code === 0) {
-        resolve();
-        return;
-      }
-      reject(new Error(`cargo build exited ${code}`));
-    });
-  });
-}
-
 main().catch((err: unknown) => {
   console.error(err);
   process.exitCode = 1;
 });
 
-async function logTail(dir: string): Promise<string> {
-  const text = await readFile(path.join(dir, "logs", "latest.log"), "utf8").catch(() => "");
-  // Warnings, errors and exception headers from the whole log (stack frames dropped),
-  // then the last lines: a long stack trace would otherwise push the cause out.
-  const notable = text
-    .split(/\r?\n/)
-    .filter((line) => /WARN|ERROR|Exception|Caused by|disconnect/i.test(line) && !/^\s+at /.test(line))
-    .slice(-40)
-    .join("\n");
-  return `${notable}\n--- tail ---\n${text.slice(-1500)}`;
-}
