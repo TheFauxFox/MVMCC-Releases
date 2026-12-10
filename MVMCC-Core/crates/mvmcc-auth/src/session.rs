@@ -2,9 +2,9 @@
 
 use serde_json::Value;
 
-use crate::{string_field, AuthError};
+use crate::{string_field, AuthError, REDACTED};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SavedSession {
     pub name: String,
     pub id: [u8; 16],
@@ -14,6 +14,19 @@ pub struct SavedSession {
     /// The key's certificate in 1.19's form. Empty in sign-ins saved without it.
     pub certificate_v1: Vec<u8>,
     pub expires_ms: i64,
+}
+
+// By hand, so a `{:?}` never puts the token or key in a log.
+impl std::fmt::Debug for SavedSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedSession")
+            .field("name", &self.name)
+            .field("id", &self.id)
+            .field("access_token", &REDACTED)
+            .field("private_key_pem", &REDACTED)
+            .field("expires_ms", &self.expires_ms)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Reads a plaintext session file. Frontends that keep the file encrypted decrypt it

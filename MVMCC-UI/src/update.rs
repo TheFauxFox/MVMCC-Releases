@@ -18,7 +18,9 @@ use sha2::{Digest, Sha256};
 
 use crate::store;
 
-/// Where releases are published. `MVMCC_UPDATE_API` replaces it, for tests.
+/// Where releases are published. In debug builds `MVMCC_UPDATE_API` replaces it, for
+/// tests; a release build always asks GitHub, so no environment variable can point it at
+/// another server.
 const API: &str = "https://api.github.com/repos/TheFauxFox/MVMCC-Releases";
 const EXE: &str = "mvmcc-ui-windows-x64.exe";
 /// Far above any build; stops a wrong URL from filling the disk.
@@ -41,7 +43,11 @@ pub async fn fetch() -> Result<Option<Ready>, String> {
         .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|err| err.to_string())?;
-    let api = std::env::var("MVMCC_UPDATE_API").unwrap_or_else(|_| API.to_string());
+    let api = if cfg!(debug_assertions) {
+        std::env::var("MVMCC_UPDATE_API").unwrap_or_else(|_| API.to_string())
+    } else {
+        API.to_string()
+    };
     fetch_from(&http, &api, CURRENT, &dir()).await
 }
 
@@ -183,20 +189,9 @@ async fn get(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
     if !response.status().is_success() {
         return Err(format!("{url}: HTTP {}", response.status()));
     }
-    if response
-        .content_length()
-        .is_some_and(|n| n as usize > MAX_BYTES)
-    {
-        return Err(format!("{url}: larger than expected"));
-    }
-    let bytes = response
-        .bytes()
+    crate::http::read_capped(response, MAX_BYTES)
         .await
-        .map_err(|err| format!("download interrupted ({err})"))?;
-    if bytes.len() > MAX_BYTES {
-        return Err(format!("{url}: larger than expected"));
-    }
-    Ok(bytes.to_vec())
+        .map_err(|err| format!("{url}: {err}"))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -242,8 +237,15 @@ mod tests {
         #[cfg(windows)]
         let held = {
             use std::os::windows::fs::OpenOptionsExt;
-            let file = fs::OpenOptions::new().read(true).share_mode(1).open(&old).unwrap();
-            assert!(fs::remove_file(&old).is_err(), "the lock must block the delete");
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&old)
+                .unwrap();
+            assert!(
+                fs::remove_file(&old).is_err(),
+                "the lock must block the delete"
+            );
             file
         };
         #[cfg(windows)]
@@ -251,9 +253,16 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(300));
             drop(held);
         });
-        assert!(remove_when_free(&old, 40, std::time::Duration::from_millis(50)));
+        assert!(remove_when_free(
+            &old,
+            40,
+            std::time::Duration::from_millis(50)
+        ));
         assert!(!old.exists());
-        assert!(remove_when_free(&old, 1, std::time::Duration::ZERO), "nothing left counts as done");
+        assert!(
+            remove_when_free(&old, 1, std::time::Duration::ZERO),
+            "nothing left counts as done"
+        );
     }
 
     #[test]

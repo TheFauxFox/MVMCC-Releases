@@ -9,7 +9,7 @@ pub(crate) enum ChatKind {
     Signed,
     #[cfg_attr(not(feature = "fault-injection"), allow(dead_code))]
     Corrupt,
-    #[cfg_attr(not(feature = "fault-injection"), allow(dead_code))]
+    /// Sent without a signature: clicked commands, and the tests' unsigned chat.
     Unsigned,
     /// Acknowledges more messages than the server holds.
     #[cfg_attr(not(feature = "fault-injection"), allow(dead_code))]

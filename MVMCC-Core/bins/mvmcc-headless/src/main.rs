@@ -297,6 +297,9 @@ async fn session(
                 matches,
                 ..
             } => eprintln!("suggestions for {start}..{end}: {}", matches.join(" ")),
+            Event::CommandHeld { command, frame } => {
+                eprintln!("clicked command held back, would be signed: {command} (frame {frame})")
+            }
         }
     }
     input.abort();
@@ -344,6 +347,9 @@ fn append_jsonl(path: &str, event: &Event) {
             ..
         } => {
             json!({"kind": "suggestions", "start": start, "end": end, "matches": matches, "frame": frame})
+        }
+        Event::CommandHeld { command, frame } => {
+            json!({"kind": "held", "command": command, "frame": frame})
         }
     };
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {

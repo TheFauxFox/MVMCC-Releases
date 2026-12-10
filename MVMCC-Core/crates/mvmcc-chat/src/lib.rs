@@ -14,7 +14,7 @@ pub use lang::{parse_lang, set_locale, with_english, LangTable};
 #[cfg(test)]
 use parse::java_float;
 use parse::{collect_json, collect_nbt};
-use style::Style;
+use style::{budgeted, Style};
 
 /// A styled text run extracted from a Minecraft text component.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -67,7 +67,7 @@ pub fn plain_text(bytes: &[u8]) -> Result<(String, usize), ProtoError> {
 pub fn styled_text(bytes: &[u8]) -> Result<(Vec<Span>, usize), ProtoError> {
     let (nbt, n) = read_nameless(bytes)?;
     let mut spans = Vec::new();
-    collect_nbt(&nbt, Style::default(), &mut spans);
+    budgeted(|| collect_nbt(&nbt, Style::default(), &mut spans));
     Ok((spans, n))
 }
 
@@ -90,7 +90,7 @@ pub fn plain_json(text: &str) -> Option<String> {
 pub fn styled_json(text: &str) -> Option<Vec<Span>> {
     let value: Value = serde_json::from_str(text).ok()?;
     let mut spans = Vec::new();
-    collect_json(&value, Style::default(), &mut spans);
+    budgeted(|| collect_json(&value, Style::default(), &mut spans));
     Some(spans)
 }
 
@@ -108,12 +108,14 @@ pub fn spans_to_plain(spans: &[Span]) -> String {
 pub fn format_translation(key: &str, args: &[Vec<Span>]) -> Vec<Span> {
     let mut out = Vec::new();
     let pattern = lang::lookup(key);
-    apply_spans(
-        pattern.as_deref().unwrap_or(key),
-        args,
-        &Style::default(),
-        &mut out,
-    );
+    budgeted(|| {
+        apply_spans(
+            pattern.as_deref().unwrap_or(key),
+            args,
+            &Style::default(),
+            &mut out,
+        )
+    });
     out
 }
 
@@ -126,18 +128,74 @@ pub fn format_translation_marked(
 ) -> (Vec<Span>, Option<std::ops::Range<usize>>) {
     let mut out = Vec::new();
     let pattern = lang::lookup(key);
-    let range = apply_spans_marked(
-        pattern.as_deref().unwrap_or(key),
-        args,
-        &Style::default(),
-        &mut out,
-        Some(mark),
-    );
+    let range = budgeted(|| {
+        apply_spans_marked(
+            pattern.as_deref().unwrap_or(key),
+            args,
+            &Style::default(),
+            &mut out,
+            Some(mark),
+        )
+    });
     (out, range)
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::style::MAX_OUTPUT;
+
+    /// `{"translate":"<pattern>","with":[<inner>]}` wrapped `depth` times around `inner`.
+    fn nested(pattern: &str, depth: usize, inner: &str) -> String {
+        let mut json = inner.to_string();
+        for _ in 0..depth {
+            json = format!(r#"{{"translate":"zz.none","fallback":"{pattern}","with":[{json}]}}"#);
+        }
+        json
+    }
+
+    #[test]
+    fn a_repeated_argument_can_not_blow_up() {
+        // Ten copies per level, twelve levels: 10^12 characters if expanded in full,
+        // from under a kilobyte.
+        let json = nested(&"%1$s".repeat(10), 12, r#"{"text":"x"}"#);
+        assert!(json.len() < 1200);
+        let started = std::time::Instant::now();
+        let plain = plain_json(&json).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        // The copies made on the way out count too, so a bomb may come out empty.
+        assert!(plain.len() <= MAX_OUTPUT, "{}", plain.len());
+        assert!(plain.bytes().all(|b| b == b'x'));
+        // The budget is per component: the next one starts afresh.
+        assert_eq!(plain_json(r#"{"text":"after"}"#).unwrap(), "after");
+    }
+
+    #[test]
+    fn a_long_click_is_shared_not_copied_into_every_child() {
+        // 20,000 children of alternating colours under one 200 KB command: copying the
+        // command into each would be 4 GB.
+        let command = "a".repeat(200_000);
+        let children = (0..20_000)
+            .map(|i| format!(r#"{{"text":"c","color":"{}"}}"#, ["red", "blue"][i % 2]))
+            .collect::<Vec<_>>()
+            .join(",");
+        let json = format!(
+            r#"{{"text":"","click_event":{{"action":"run_command","command":"/{command}"}},"extra":[{children}]}}"#
+        );
+        let started = std::time::Instant::now();
+        let spans = styled_json(&json).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(spans.len() <= 2, "{} spans", spans.len());
+        assert!(spans
+            .iter()
+            .all(|s| s.click == Some(Click::RunCommand(format!("/{command}")))));
+    }
+
+    #[test]
+    fn a_translation_of_ordinary_size_is_untouched() {
+        let json = nested("[%s]", 3, r#"{"text":"hi"}"#);
+        assert_eq!(plain_json(&json).unwrap(), "[[[hi]]]");
+    }
+
     use super::*;
 
     #[test]

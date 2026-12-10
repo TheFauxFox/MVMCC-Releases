@@ -679,7 +679,7 @@ impl Conn {
     /// Runs one command from the handle. `Ok(false)` ends the session.
     async fn command(&mut self, command: Option<Command>) -> Result<bool, SessionError> {
         match command {
-            Some(Command::Chat(_)) if self.dead => {
+            Some(Command::Chat(_) | Command::ClickCommand(_)) if self.dead => {
                 self.note("You are dead. Respawn before chatting.").await;
             }
             Some(Command::Chat(text))
@@ -690,6 +690,15 @@ impl Conn {
                     mvmcc_chat::format_translation("chat.cannotSend", &[])
                 });
                 self.show(ChatLine::system(spans)).await;
+            }
+            // Nothing is signed before 1.19, so a clicked command is a typed one.
+            Some(Command::ClickCommand(text)) => {
+                let text = mvmcc_common::clicked_line(&text);
+                if self.play {
+                    self.say(&text).await?;
+                } else {
+                    self.queued.push(text);
+                }
             }
             Some(Command::Chat(text)) => {
                 if self.play {

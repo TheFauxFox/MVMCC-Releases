@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::{parse_ok, string_field, u64_field, AuthError, AuthHttp, HttpRequest};
+use crate::{parse_ok, string_field, u64_field, AuthError, AuthHttp, HttpRequest, REDACTED};
 
 pub const SWITCH_CLIENT_ID: &str = "00000000441cc96b";
 pub const SWITCH_SCOPE: &str = "service::user.auth.xboxlive.com::MBI_SSL";
@@ -12,7 +12,7 @@ pub const SWITCH_SCOPE: &str = "service::user.auth.xboxlive.com::MBI_SSL";
 const DEVICE_URL: &str = "https://login.live.com/oauth20_connect.srf";
 const TOKEN_URL: &str = "https://login.live.com/oauth20_token.srf";
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DeviceCode {
     pub user_code: String,
     pub device_code: String,
@@ -21,11 +21,34 @@ pub struct DeviceCode {
     pub interval: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MicrosoftToken {
     pub access_token: String,
     pub refresh_token: String,
     pub expires_in: u64,
+}
+
+// By hand, so a `{:?}` never puts a token in a log. The user code is shown to the user.
+impl std::fmt::Debug for DeviceCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceCode")
+            .field("user_code", &self.user_code)
+            .field("device_code", &REDACTED)
+            .field("verification_uri", &self.verification_uri)
+            .field("expires_in", &self.expires_in)
+            .field("interval", &self.interval)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for MicrosoftToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MicrosoftToken")
+            .field("access_token", &REDACTED)
+            .field("refresh_token", &REDACTED)
+            .field("expires_in", &self.expires_in)
+            .finish()
+    }
 }
 
 pub async fn request_device_code(http: &mut impl AuthHttp) -> Result<DeviceCode, AuthError> {

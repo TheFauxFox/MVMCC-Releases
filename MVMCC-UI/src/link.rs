@@ -84,6 +84,11 @@ pub enum LinkCmd {
         tab: TabId,
         text: String,
     },
+    /// A command from a chat line's click: never signed (Core holds back any that would be).
+    ClickCommand {
+        tab: TabId,
+        command: String,
+    },
     Respawn {
         tab: TabId,
     },
@@ -165,6 +170,8 @@ pub enum TabEvent {
         end: usize,
         matches: Vec<String>,
     },
+    /// A clicked command Core didn't send because it would have been signed as us.
+    CommandHeld(String),
 }
 
 #[derive(Debug, Clone)]
@@ -295,6 +302,11 @@ async fn drive(mut cmds: UnboundedReceiver<LinkCmd>, out: Out) {
                     LinkCmd::Chat { tab, text } => {
                         if let Some((_, handle)) = sessions.get(&tab) {
                             let _ = handle.send_chat(text).await;
+                        }
+                    }
+                    LinkCmd::ClickCommand { tab, command } => {
+                        if let Some((_, handle)) = sessions.get(&tab) {
+                            let _ = handle.run_clicked_command(command).await;
                         }
                     }
                     LinkCmd::Suggest { tab, id, text } => {
@@ -452,6 +464,9 @@ async fn drive(mut cmds: UnboundedReceiver<LinkCmd>, out: Out) {
                             ),
                             Some(Event::Died { message, .. }) => TabEvent::Died(message),
                             Some(Event::Respawned { .. }) => TabEvent::Respawned,
+                            Some(Event::CommandHeld { command, .. }) => {
+                                TabEvent::CommandHeld(command)
+                            }
                             Some(Event::Suggestions {
                                 id,
                                 start,
@@ -669,6 +684,9 @@ fn skin_urls(id: &str) -> [String; 3] {
 }
 
 const PNG_MAGIC: &[u8] = &[0x89, b'P', b'N', b'G'];
+/// A 64×64 head render is a few KB, and Mojang caps the skin itself at 16 KB; double that
+/// is room enough, and stops a head service from filling memory or the cache.
+const MAX_SKIN_BYTES: usize = 32 * 1024;
 
 async fn skin(http: Option<&reqwest::Client>, id: &str) -> Option<Vec<u8>> {
     if let Some(png) = store::cached_skin(id) {
@@ -696,7 +714,9 @@ async fn fetch_png(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, String>
     if !status.is_success() {
         return Err(format!("HTTP {status}"));
     }
-    let bytes = response.bytes().await.map_err(|err| err.to_string())?;
+    let bytes = crate::http::read_capped(response, MAX_SKIN_BYTES)
+        .await
+        .map_err(|err| err.to_string())?;
     // Error pages sometimes come back as 200 with HTML; only accept real PNGs.
     if !bytes.starts_with(PNG_MAGIC) {
         return Err(format!("not a PNG ({} bytes)", bytes.len()));

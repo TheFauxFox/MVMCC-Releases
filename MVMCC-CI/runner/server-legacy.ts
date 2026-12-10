@@ -22,7 +22,7 @@ import { FAMILY } from "../servers/legacy-versions.ts";
 import { MODERN, TABLED } from "../servers/modern-versions.ts";
 import { PAPER_1_8_8, ensurePaperPatched } from "../servers/paper.ts";
 import { waitForStatus } from "../lib/status.ts";
-import { freePort, javaMajor, launch, prepareRun, stopServer, waitUntilDone } from "../servers/vanilla.ts";
+import { fetchJar, freePort, javaMajor, launch, prepareRun, stopServer, waitUntilDone } from "../servers/vanilla.ts";
 import { ensureVelocityJar } from "../servers/velocity.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -399,12 +399,9 @@ async function proxyChecks(jar: string, mock: MockServices): Promise<void> {
 }
 
 async function ensureJar(): Promise<string> {
-  // The shared helper reads its pin from these.
-  process.env.MVMCC_VANILLA_VERSION = JAR.version;
-  process.env.MVMCC_VANILLA_SHA1 = JAR.sha1;
-  process.env.MVMCC_VANILLA_URL = JAR.url;
-  const { ensureJar: download } = await import("../servers/vanilla.ts");
-  return download(path.join(root, ".cache"));
+  // This release's pin, passed straight in: `servers/vanilla.ts` is imported above, so its
+  // `VANILLA` (read from the environment at load) is already the newest release.
+  return fetchJar(path.join(root, ".cache"), JAR);
 }
 
 function buildHeadless(): Promise<void> {

@@ -122,7 +122,7 @@ async function main(): Promise<void> {
       // Commands with a message argument must be signed on a secure server. The
       // unsigned /me is the canary: the server refuses it and logs why.
       name: "command",
-      count: 9,
+      count: 14,
       steps: [
         { expect: "status", equals: "play", timeout_ms: 20_000 },
         { send: "/me online unsigned me", signature: "unsigned" },
@@ -132,6 +132,14 @@ async function main(): Promise<void> {
         { send: "/msg Mvmcc online signed whisper" },
         { expect: "chat", contains: "online signed whisper", timeout_ms: 10_000 },
         { send: "/list" },
+        { expect: "chat", contains: "There are 1 of a max of 20 players online: Mvmcc", timeout_ms: 10_000 },
+        // A command from clickable chat text was written by the server, so it must never
+        // carry our signature: one with a message argument is held back for the user,
+        // one without runs unsigned.
+        { send: "/msg Mvmcc clicked whisper", signature: "click" },
+        { expect: "held", equals: "/msg Mvmcc clicked whisper", timeout_ms: 5_000 },
+        { expect_none: "chat", contains: "clicked whisper", for_ms: 2_000 },
+        { send: "list", signature: "click" },
         { expect: "chat", contains: "There are 1 of a max of 20 players online: Mvmcc", timeout_ms: 10_000 },
       ],
     },

@@ -535,17 +535,11 @@ impl App {
                 return focus_chat_input();
             }
             Click::RunCommand(command) => {
-                let command = command.trim();
-                let command = if command.starts_with('/') {
-                    command.to_string()
-                } else {
-                    format!("/{command}")
-                };
+                let command = mvmcc_core::clicked_line(&command);
                 if tab.phase == Phase::Online && tab.dead.is_none() {
-                    self.send(LinkCmd::Chat {
-                        tab: id,
-                        text: command,
-                    });
+                    // Not `Chat`: the server wrote this line, so it must never go out
+                    // signed as us. Core holds back any that would be (`CommandHeld`).
+                    self.send(LinkCmd::ClickCommand { tab: id, command });
                 } else {
                     tab.draft = command;
                     return focus_chat_input();
@@ -583,7 +577,10 @@ impl App {
                 self.link = Some(link);
             }
             Message::Link(event) => {
-                let completed = matches!(event, LinkEvent::Tab(_, TabEvent::Suggestions { .. }));
+                let completed = matches!(
+                    event,
+                    LinkEvent::Tab(_, TabEvent::Suggestions { .. } | TabEvent::CommandHeld(_))
+                );
                 self.on_link(event);
                 if let Some(family) = self.font_arrived.take() {
                     let ready = Message::FontReady(family.chat_font());
@@ -1278,6 +1275,13 @@ impl App {
                 tab.unread = !current;
             }
             TabEvent::Vitals { health, food } => tab.vitals = Some((health, food)),
+            TabEvent::CommandHeld(command) => {
+                // The user's own words are never replaced; the note names the command.
+                if tab.draft.trim().is_empty() {
+                    tab.draft = command.clone();
+                }
+                tab.push(Kind::Note(held_note(&command)));
+            }
             TabEvent::Suggestions {
                 id,
                 start,
@@ -1642,6 +1646,14 @@ fn focus_chat_input() -> Task<Message> {
         operation::focus(CHAT_INPUT),
         operation::move_cursor_to_end(CHAT_INPUT),
     ])
+}
+
+/// Why a clicked command didn't run, and how to send it anyway.
+fn held_note(command: &str) -> String {
+    format!(
+        "Not run: {command} would go out signed as you, but the server wrote it. \
+         Check it, then press Enter in the chat box to send it yourself."
+    )
 }
 
 fn is_web_url(url: &str) -> bool {
@@ -2515,6 +2527,33 @@ mod tests {
             LinkCmd::Chat { text, .. } => Some(text.as_str()),
             _ => None,
         })
+    }
+
+    #[test]
+    fn clicked_commands_never_go_out_as_typed_chat() {
+        let (mut app, id) = app_with_tab();
+        let click = |command: &str| Click::RunCommand(command.into());
+        let _ = app.update(Message::ChatClick(id, click("msg Alex hi")));
+        // Typed chat would sign the message argument with our key.
+        assert_eq!(sent(&app), None, "never as Chat");
+        assert!(matches!(
+            app.pending.last(),
+            Some(LinkCmd::ClickCommand { command, .. }) if command == "/msg Alex hi"
+        ));
+
+        // Core held it back: it lands in an empty chat box, with a note saying why.
+        tab_event(&mut app, id, TabEvent::CommandHeld("/msg Alex hi".into()));
+        let tab = app.tab(id).unwrap();
+        assert_eq!(tab.draft, "/msg Alex hi");
+        assert!(matches!(
+            &tab.lines.last().unwrap().kind,
+            Kind::Note(note) if note.contains("/msg Alex hi") && note.contains("signed as you")
+        ));
+
+        // What the user was typing is never replaced.
+        type_text(&mut app, id, "my own words");
+        tab_event(&mut app, id, TabEvent::CommandHeld("/me waves".into()));
+        assert_eq!(app.tab(id).unwrap().draft, "my own words");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Text styles, colour parsing, and legacy `§` formatting codes.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use mvmcc_proto::Nbt;
@@ -16,7 +17,8 @@ pub(crate) struct Style {
     pub underlined: Option<bool>,
     pub strikethrough: Option<bool>,
     pub hover: Option<Arc<[Span]>>,
-    pub click: Option<Click>,
+    /// Shared, so the children of a component with a long command don't each copy it.
+    pub click: Option<Arc<Click>>,
 }
 
 impl Style {
@@ -29,8 +31,20 @@ impl Style {
             underlined: self.underlined.unwrap_or(false),
             strikethrough: self.strikethrough.unwrap_or(false),
             hover: self.hover.clone(),
-            click: self.click.clone(),
+            click: self.click.as_deref().cloned(),
         }
+    }
+
+    /// Whether a span of this style would join `span` (`Span::same_style`), without
+    /// making one.
+    fn looks_like(&self, span: &Span) -> bool {
+        self.color == span.color
+            && self.bold.unwrap_or(false) == span.bold
+            && self.italic.unwrap_or(false) == span.italic
+            && self.underlined.unwrap_or(false) == span.underlined
+            && self.strikethrough.unwrap_or(false) == span.strikethrough
+            && self.hover == span.hover
+            && self.click.as_deref() == span.click.as_ref()
     }
 
     /// A legacy `§` colour code: new colour, formatting reset, events kept.
@@ -65,6 +79,7 @@ impl Style {
             click: field(fields, "click_event")
                 .or_else(|| field(fields, "clickEvent"))
                 .and_then(events::nbt_click)
+                .map(Arc::new)
                 .or(self.click),
         }
     }
@@ -95,37 +110,118 @@ impl Style {
                 .get("click_event")
                 .or_else(|| map.get("clickEvent"))
                 .and_then(events::json_click)
+                .map(Arc::new)
                 .or(self.click),
         }
     }
+}
+
+/// The most one component may produce, in bytes of text plus what each new span costs
+/// (with its copy of any click): far more than any chat line. Without a cap, a translation
+/// that repeats an argument (`%1$s%1$s...`) nested a few levels deep turns a few hundred
+/// bytes from a server into gigabytes. Past it, the rest of the text is dropped.
+pub(crate) const MAX_OUTPUT: usize = 256 * 1024;
+
+/// What a new span costs beyond its text, so many tiny spans can't add up unchecked.
+const SPAN_COST: usize = 32;
+
+thread_local! {
+    /// What is left for the component being read; `None` outside `budgeted`.
+    static BUDGET: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// Runs `read` with `MAX_OUTPUT` to spend. Calls made inside it share that budget.
+pub(crate) fn budgeted<R>(read: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            BUDGET.set(None);
+        }
+    }
+    if BUDGET.get().is_some() {
+        return read();
+    }
+    BUDGET.set(Some(MAX_OUTPUT));
+    let _reset = Reset;
+    read()
+}
+
+/// The part of `text` that fits in what is left after `extra`, taken from the budget.
+/// `None` when nothing fits.
+fn spend(text: &str, extra: usize) -> Option<&str> {
+    let Some(left) = BUDGET.get() else {
+        return Some(text);
+    };
+    let Some(room) = left.checked_sub(extra) else {
+        BUDGET.set(Some(0));
+        return None;
+    };
+    if text.len() <= room {
+        BUDGET.set(Some(room - text.len()));
+        return Some(text);
+    }
+    BUDGET.set(Some(0));
+    let mut cut = room;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    (cut > 0).then(|| &text[..cut])
+}
+
+/// What starting a new span with this click costs: the span, and its own copy of the click.
+fn new_span_cost(click: Option<&Click>) -> usize {
+    SPAN_COST
+        + match click {
+            Some(
+                Click::OpenUrl(text)
+                | Click::RunCommand(text)
+                | Click::SuggestCommand(text)
+                | Click::CopyToClipboard(text),
+            ) => text.len(),
+            None => 0,
+        }
 }
 
 pub(crate) fn push_span(out: &mut Vec<Span>, text: &str, style: &Style) {
     if text.is_empty() {
         return;
     }
-    let span = style.span(text);
     if let Some(last) = out.last_mut() {
-        if last.same_style(&span) {
-            last.text.push_str(text);
+        if style.looks_like(last) {
+            if let Some(text) = spend(text, 0) {
+                last.text.push_str(text);
+            }
             return;
         }
     }
-    out.push(span);
+    if let Some(text) = spend(text, new_span_cost(style.click.as_deref())) {
+        out.push(style.span(text));
+    }
 }
 
 pub(crate) fn extend_spans(out: &mut Vec<Span>, spans: &[Span]) {
+    // Spent: return at once, so repeating an argument costs nothing past the cap.
+    if BUDGET.get() == Some(0) {
+        return;
+    }
     for span in spans {
         if span.text.is_empty() {
             continue;
         }
         if let Some(last) = out.last_mut() {
             if last.same_style(span) {
-                last.text.push_str(&span.text);
+                if let Some(text) = spend(&span.text, 0) {
+                    last.text.push_str(text);
+                }
                 continue;
             }
         }
-        out.push(span.clone());
+        if let Some(text) = spend(&span.text, new_span_cost(span.click.as_ref())) {
+            out.push(Span {
+                text: text.to_string(),
+                ..span.clone()
+            });
+        }
     }
 }
 

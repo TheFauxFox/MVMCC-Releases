@@ -18,9 +18,9 @@ use mvmcc_common::Fault;
 #[cfg(feature = "fault-injection")]
 pub use mvmcc_common::Fault;
 pub use mvmcc_common::{
-    offline_uuid, read_capture, set_capture, CaptureConfig, CapturedFrame, ChatMode, ChatSender,
-    ChatSource, Click, ClientSettings, Command, ErrorKind, Event, Handle, MainHand, Player,
-    SessionError, SkinParts, Span, MAX_BODY,
+    clicked_line, offline_uuid, read_capture, set_capture, CaptureConfig, CapturedFrame, ChatMode,
+    ChatSender, ChatSource, Click, ClientSettings, Command, ErrorKind, Event, Handle, MainHand,
+    Player, SessionError, SkinParts, Span, MAX_BODY,
 };
 /// The newest protocol spoken.
 pub use mvmcc_data::NEWEST as PROTOCOL;

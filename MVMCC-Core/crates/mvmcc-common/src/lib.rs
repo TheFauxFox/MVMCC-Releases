@@ -227,6 +227,14 @@ pub enum Event {
         matches: Vec<String>,
         frame: u64,
     },
+    /// A clicked command (`Handle::run_clicked_command`) that was not sent, because it
+    /// would have gone out signed as us (`/msg`, `/me`, `/say`...), or the server's command
+    /// tree isn't known yet. The server wrote it, so it must not carry our signature: a
+    /// frontend should let the user read it and send it themselves.
+    CommandHeld {
+        command: String,
+        frame: u64,
+    },
 }
 
 /// Where a chat line came from.
@@ -258,6 +266,9 @@ pub struct Player {
 
 pub enum Command {
     Chat(String),
+    /// A command the server put behind clickable text. Sent unsigned, or held back with
+    /// `Event::CommandHeld` when it has an argument that would be signed.
+    ClickCommand(String),
     /// Ask the server to complete this input (usually a `/command`).
     Suggest {
         id: i32,
@@ -281,6 +292,16 @@ pub enum Command {
     Disconnect,
 }
 
+/// A clicked command as a chat line: trimmed, with its leading `/`.
+pub fn clicked_line(command: &str) -> String {
+    let command = command.trim();
+    if command.starts_with('/') {
+        command.to_string()
+    } else {
+        format!("/{command}")
+    }
+}
+
 pub struct Handle {
     tx: mpsc::Sender<Command>,
 }
@@ -295,6 +316,19 @@ impl Handle {
     pub async fn send_chat(&self, message: impl Into<String>) -> Result<(), SessionError> {
         self.tx
             .send(Command::Chat(message.into()))
+            .await
+            .map_err(|_| SessionError::Closed("connection closed".into()))
+    }
+
+    /// Runs a command from a chat line's `run_command` click. The server chose its text,
+    /// so it never carries our signature, as in vanilla: a command with a message
+    /// argument is not sent and comes back as `Event::CommandHeld`. A missing `/` is added.
+    pub async fn run_clicked_command(
+        &self,
+        command: impl Into<String>,
+    ) -> Result<(), SessionError> {
+        self.tx
+            .send(Command::ClickCommand(command.into()))
             .await
             .map_err(|_| SessionError::Closed("connection closed".into()))
     }

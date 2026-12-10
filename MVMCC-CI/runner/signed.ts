@@ -14,7 +14,7 @@ import { startMock } from "../mock-services/server.ts";
 import { mockHosts, trustMock } from "../servers/legacy-auth.ts";
 import { FAMILY } from "../servers/legacy-versions.ts";
 import { MODERN, TABLED } from "../servers/modern-versions.ts";
-import { freePort, javaMajor, launch, prepareRun, stopServer, waitUntilDone } from "../servers/vanilla.ts";
+import { fetchJar, freePort, javaMajor, launch, prepareRun, stopServer, waitUntilDone } from "../servers/vanilla.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const core = process.env.MVMCC_CORE ?? path.resolve(root, "..", "MVMCC-Core");
@@ -62,6 +62,12 @@ const scenarios: Scenario[] = [
       says("online signed whisper"),
       // Nothing to sign.
       { send: "/list" },
+      says("players online: Mvmcc"),
+      // Clicked commands never carry our signature: held back, or sent unsigned.
+      { send: "/msg Mvmcc clicked whisper", signature: "click" },
+      { expect: "held", equals: "/msg Mvmcc clicked whisper", timeout_ms: 5_000 },
+      { expect_none: "chat", contains: "clicked whisper", for_ms: 2_000 },
+      { send: "list", signature: "click" },
       says("players online: Mvmcc"),
     ],
   },
@@ -128,11 +134,9 @@ async function main(): Promise<void> {
       ];
   if ((await javaMajor()) !== 25) throw new Error("Java 25 is required");
   await buildHeadless();
-  process.env.MVMCC_VANILLA_VERSION = release.version;
-  process.env.MVMCC_VANILLA_SHA1 = release.sha1;
-  process.env.MVMCC_VANILLA_URL = release.url;
-  const { ensureJar } = await import("../servers/vanilla.ts");
-  let jar = await ensureJar(path.join(root, ".cache"));
+  // This release's pin, passed straight in: `servers/vanilla.ts` is imported above, so its
+  // `VANILLA` (read from the environment at load) is already the newest release.
+  let jar = await fetchJar(path.join(root, ".cache"), release);
   const mock = await startMock();
   const work = path.join(root, "work", `signed-${release.protocol}`);
   await rm(work, { recursive: true, force: true });

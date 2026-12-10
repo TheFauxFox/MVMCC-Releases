@@ -109,6 +109,21 @@ impl Conn {
         Ok(signed_chat_body(text, millis, salt, &signature, offset))
     }
 
+    /// Whether a clicked `/line` would carry our signature if sent like a typed one: it has
+    /// a message argument, or the command tree that would tell isn't here yet.
+    pub(super) fn click_needs_signature(&self, line: &str) -> bool {
+        if self.profile.is_none() {
+            return false;
+        }
+        let command = line.strip_prefix('/').unwrap_or(line);
+        match self.commands.as_ref() {
+            None => true,
+            Some(tree) => tree
+                .signable(command, self.op_level >= 2)
+                .is_some_and(|arguments| !arguments.is_empty()),
+        }
+    }
+
     /// The `chat_command_signed` body for a command with message arguments (`/msg`,
     /// `/say`, `/me`, `/teammsg`), each signed like a chat message with its own index.
     /// `None` sends it unsigned: no profile key, no tree yet, the line doesn't parse,

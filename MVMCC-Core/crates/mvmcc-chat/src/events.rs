@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::format::translate_spans;
 use crate::lang;
 use crate::parse::{collect_json, collect_nbt};
-use crate::style::{field, push_span, Style};
+use crate::style::{extend_spans, field, push_span, Style};
 use crate::{Click, Span};
 
 const GRAY: u32 = 0xAAAAAA;
@@ -153,7 +153,7 @@ fn entity(kind: &str, name: Option<Vec<Span>>, uuid: Option<String>, out: &mut V
     let path = registry_path(kind);
     let type_name = lang::lookup(&format!("entity.{path}")).unwrap_or_else(|| kind.to_string());
     match name {
-        Some(name) if !name.is_empty() => out.extend(name),
+        Some(name) if !name.is_empty() => extend_spans(out, &name),
         _ => push_span(out, &type_name, &Style::default()),
     }
     let gray = Style {

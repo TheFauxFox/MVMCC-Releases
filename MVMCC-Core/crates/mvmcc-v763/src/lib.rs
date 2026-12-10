@@ -847,10 +847,25 @@ impl Conn {
         Ok(Some(signature))
     }
 
+    /// Whether a clicked `/line` would carry our signature if sent like a typed one: it has
+    /// a message argument, or the command tree that would tell isn't here yet.
+    fn click_needs_signature(&self, line: &str) -> bool {
+        if !(self.authenticated && self.profile.is_some()) {
+            return false;
+        }
+        let command = line.strip_prefix('/').unwrap_or(line);
+        match self.commands.as_ref() {
+            None => true,
+            Some(tree) => tree
+                .signable(command, self.op_level >= 2)
+                .is_some_and(|arguments| !arguments.is_empty()),
+        }
+    }
+
     /// Runs one command from the handle. `Ok(false)` ends the session.
     async fn command(&mut self, command: Option<Command>) -> Result<bool, SessionError> {
         match command {
-            Some(Command::Chat(_)) if self.dead => {
+            Some(Command::Chat(_) | Command::ClickCommand(_)) if self.dead => {
                 self.note("You are dead. Respawn before chatting.").await;
             }
             Some(Command::Chat(text))
@@ -861,6 +876,20 @@ impl Conn {
                     mvmcc_chat::format_translation("chat.cannotSend", &[])
                 });
                 self.show(ChatLine::system(spans)).await;
+            }
+            Some(Command::ClickCommand(text)) => {
+                let line = mvmcc_common::clicked_line(&text);
+                if self.click_needs_signature(&line) {
+                    log::info!("clicked command held back: it would be signed");
+                    let frame = self.link.frame;
+                    self.emit(Event::CommandHeld {
+                        command: line,
+                        frame,
+                    })
+                    .await;
+                } else {
+                    self.chat(&line, ChatKind::Unsigned).await?;
+                }
             }
             Some(Command::Chat(text)) => self.chat(&text, ChatKind::Signed).await?,
             Some(Command::Respawn) => {

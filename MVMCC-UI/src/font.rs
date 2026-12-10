@@ -256,21 +256,18 @@ fn is_font(bytes: &[u8]) -> bool {
 /// The body, or `None` when the server says there is no such thing.
 async fn get(http: &reqwest::Client, url: &str) -> Result<Option<Vec<u8>>, String> {
     let unreachable = |_| "Couldn't reach Google Fonts.".to_string();
-    let mut response = http.get(url).send().await.map_err(unreachable)?;
+    let response = http.get(url).send().await.map_err(unreachable)?;
     if response.status().is_client_error() {
         return Ok(None);
     }
     if !response.status().is_success() {
         return Err(format!("Google Fonts answered {}.", response.status()));
     }
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(unreachable)? {
-        body.extend_from_slice(&chunk);
-        if body.len() > MAX_BYTES {
-            return Err("The font file is too large.".into());
-        }
+    match crate::http::read_capped(response, MAX_BYTES).await {
+        Ok(body) => Ok(Some(body)),
+        Err(crate::http::BodyError::TooLarge) => Err("The font file is too large.".into()),
+        Err(crate::http::BodyError::Interrupted(_)) => Err("Couldn't reach Google Fonts.".into()),
     }
-    Ok(Some(body))
 }
 
 #[cfg(test)]

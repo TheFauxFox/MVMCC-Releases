@@ -2,7 +2,7 @@
 
 use serde_json::json;
 
-use crate::{parse_ok, string_field, AuthError, AuthHttp, HttpRequest};
+use crate::{excerpt, parse_ok, string_field, AuthError, AuthHttp, HttpRequest};
 
 const XBOX_URL: &str = "https://user.auth.xboxlive.com/user/authenticate";
 const XSTS_URL: &str = "https://xsts.auth.xboxlive.com/xsts/authorize";
@@ -146,7 +146,8 @@ pub async fn join_server(
     } else {
         let body = response.text().await.unwrap_or_default();
         Err(AuthError::Message(format!(
-            "session join returned {status}: {body}"
+            "session join returned {status}: {}",
+            excerpt(&body)
         )))
     }
 }

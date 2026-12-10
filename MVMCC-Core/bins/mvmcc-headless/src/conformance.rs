@@ -152,6 +152,8 @@ pub async fn run(args: &[String]) -> i32 {
                 Some("unsigned") => handle.send_chat_unsigned(text).await.is_ok(),
                 Some("bad-ack") => handle.send_chat_bad_ack(text).await.is_ok(),
                 Some("skip-index") => handle.send_chat_skipped_index(text).await.is_ok(),
+                // As if clicked in a chat line: unsigned, or held back (`expect: held`).
+                Some("click") => handle.run_clicked_command(text).await.is_ok(),
                 _ => handle.send_chat(text).await.is_ok(),
             };
             (
@@ -246,7 +248,8 @@ async fn wait_alive(events: &mut tokio::sync::mpsc::Receiver<Event>, duration: D
                 | Event::Died { .. }
                 | Event::Respawned { .. }
                 | Event::Vitals { .. }
-                | Event::Suggestions { .. },
+                | Event::Suggestions { .. }
+                | Event::CommandHeld { .. },
             )) => {}
         }
     }
@@ -281,6 +284,7 @@ async fn wait_for(
             }
             Event::Kicked { reason, frame, .. } => ("kick", reason, frame),
             Event::Error { message, frame, .. } => ("error", message, frame),
+            Event::CommandHeld { command, frame } => ("held", command, frame),
             Event::Players { .. }
             | Event::Died { .. }
             | Event::Respawned { .. }

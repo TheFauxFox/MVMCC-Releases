@@ -19,7 +19,13 @@ pub enum AuthError {
     Http(#[from] reqwest::Error),
 }
 
-#[derive(Debug, Clone)]
+/// Shown by `Debug` in place of a token, key or body that may hold one.
+pub(crate) const REDACTED: &str = "<redacted>";
+
+/// The longest piece of a service's error body kept in an error message.
+const MAX_ERROR_BODY: usize = 300;
+
+#[derive(Clone)]
 pub struct HttpRequest {
     pub method: &'static str,
     pub url: String,
@@ -28,10 +34,56 @@ pub struct HttpRequest {
     pub bearer: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpResponse {
     pub status: u16,
     pub body: String,
+}
+
+// By hand: bodies carry tokens (refresh tokens in forms, access tokens in replies), and a
+// `{:?}` must never put one in a log.
+impl std::fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("content_type", &self.content_type)
+            .field(
+                "body",
+                &format_args!("{REDACTED} ({} bytes)", self.body.len()),
+            )
+            .field("bearer", &self.bearer.as_ref().map(|_| REDACTED))
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for HttpResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpResponse")
+            .field("status", &self.status)
+            .field(
+                "body",
+                &format_args!("{REDACTED} ({} bytes)", self.body.len()),
+            )
+            .finish()
+    }
+}
+
+/// A service's error body fit for a message: one line, at most `MAX_ERROR_BODY` bytes.
+pub(crate) fn excerpt(body: &str) -> String {
+    let line: String = body
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let line = line.trim();
+    if line.len() <= MAX_ERROR_BODY {
+        return line.to_string();
+    }
+    let mut cut = MAX_ERROR_BODY;
+    while !line.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}...", &line[..cut])
 }
 
 pub trait AuthHttp {
@@ -83,7 +135,8 @@ pub(crate) fn parse_ok(response: &HttpResponse) -> Result<Value, AuthError> {
     if !(200..300).contains(&response.status) {
         return Err(AuthError::Message(format!(
             "HTTP {} {}",
-            response.status, response.body
+            response.status,
+            excerpt(&response.body)
         )));
     }
     serde_json::from_str(&response.body).map_err(|err| AuthError::Message(err.to_string()))
@@ -104,6 +157,64 @@ pub(crate) fn u64_field(json: &Value, key: &str) -> Result<u64, AuthError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn error_bodies_are_cut_to_one_short_line() {
+        assert_eq!(
+            super::excerpt(" {\"error\":\"x\"}\r\n"),
+            "{\"error\":\"x\"}"
+        );
+        let long = super::excerpt(&"é".repeat(1000));
+        assert!(long.len() <= super::MAX_ERROR_BODY + 3 && long.ends_with("..."));
+        let response = super::HttpResponse {
+            status: 500,
+            body: "x".repeat(100_000),
+        };
+        let err = super::parse_ok(&response).unwrap_err().to_string();
+        assert!(err.len() < 400, "{}", err.len());
+    }
+
+    #[test]
+    fn debug_output_never_shows_secrets() {
+        let request = super::HttpRequest {
+            method: "POST",
+            url: "https://login.live.com/oauth20_token.srf".into(),
+            content_type: "application/x-www-form-urlencoded",
+            body: "refresh_token=secret-refresh".into(),
+            bearer: Some("secret-bearer".into()),
+        };
+        let response = super::HttpResponse {
+            status: 200,
+            body: "{\"access_token\":\"secret-access\"}".into(),
+        };
+        let token = super::MicrosoftToken {
+            access_token: "secret-access".into(),
+            refresh_token: "secret-refresh".into(),
+            expires_in: 3600,
+        };
+        let code = super::DeviceCode {
+            user_code: "ABC123".into(),
+            device_code: "secret-device".into(),
+            verification_uri: "https://www.microsoft.com/link".into(),
+            expires_in: 900,
+            interval: 5,
+        };
+        let session = super::SavedSession {
+            name: "Mvmcc".into(),
+            id: [1; 16],
+            access_token: "secret-access".into(),
+            private_key_pem: "secret-key".into(),
+            certificate: vec![1, 2, 3],
+            certificate_v1: Vec::new(),
+            expires_ms: 0,
+        };
+        let shown = format!("{request:?} {response:?} {token:?} {code:?} {session:?}");
+        assert!(!shown.contains("secret"), "{shown}");
+        // What is safe to show still is.
+        assert!(
+            shown.contains("oauth20_token") && shown.contains("ABC123") && shown.contains("Mvmcc")
+        );
+    }
+
     use super::*;
 
     struct Script {

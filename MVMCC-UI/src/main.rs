@@ -7,6 +7,7 @@ mod chat;
 mod chatlog;
 mod fill;
 mod font;
+mod http;
 mod input;
 mod lang;
 mod link;

@@ -297,7 +297,7 @@ impl Conn {
     ) -> Result<bool, SessionError> {
         match cmd {
             // A dead player has no chat box; vanilla can't send anything until it respawns.
-            Some(Command::Chat(_)) if self.dead => {
+            Some(Command::Chat(_) | Command::ClickCommand(_)) if self.dead => {
                 log::debug!("chat refused: we are dead");
                 self.show_spans(
                     vec![plain_span("You are dead. Respawn before chatting.")],
@@ -348,6 +348,22 @@ impl Conn {
                         .await?;
                 } else {
                     log::debug!("suggestion request ignored outside play");
+                }
+            }
+            // The server wrote it, so it never carries our signature (as in vanilla).
+            Some(Command::ClickCommand(text)) => {
+                let line = mvmcc_common::clicked_line(&text);
+                if self.click_needs_signature(&line) {
+                    log::info!("clicked command held back: it would be signed");
+                    events
+                        .send(Event::CommandHeld {
+                            command: line,
+                            frame: self.link.frame,
+                        })
+                        .await
+                        .ok();
+                } else {
+                    self.chat(&line, ChatKind::Unsigned).await?;
                 }
             }
             Some(Command::Chat(text)) => self.chat(&text, ChatKind::Signed).await?,

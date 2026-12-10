@@ -1,10 +1,10 @@
 pub use mvmcc_session::{
-    check_version, connect_account, connect_account_as, connect_offline, connect_offline_as,
-    connect_online, connect_online_as, offline_uuid, query_status, query_udp, read_capture,
-    retryable_kick, server_version, set_capture, supported_versions, Backoff, CaptureConfig,
-    CapturedFrame, ChatMode, ChatSender, ChatSource, Click, ClientSettings, Command, ErrorKind,
-    Event, Handle, MainHand, Player, QueryInfo, ServerVersion, SessionError, SkinParts, Span,
-    StatusQuery, DUPLICATE_LOGIN_KEY, MAX_BODY, PROTOCOL, STABLE_AFTER,
+    check_version, clicked_line, connect_account, connect_account_as, connect_offline,
+    connect_offline_as, connect_online, connect_online_as, offline_uuid, query_status, query_udp,
+    read_capture, retryable_kick, server_version, set_capture, supported_versions, Backoff,
+    CaptureConfig, CapturedFrame, ChatMode, ChatSender, ChatSource, Click, ClientSettings, Command,
+    ErrorKind, Event, Handle, MainHand, Player, QueryInfo, ServerVersion, SessionError, SkinParts,
+    Span, StatusQuery, DUPLICATE_LOGIN_KEY, MAX_BODY, PROTOCOL, STABLE_AFTER,
 };
 
 #[cfg(feature = "fault-injection")]
