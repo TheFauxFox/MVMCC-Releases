@@ -35,6 +35,7 @@ impl App {
                     self.connect_tab(id);
                 }
             }
+            Message::StayActiveTick(now) => self.stay_active_tick(now),
             Message::TogglePlayers => self.players_open = !self.players_open,
 
             Message::LogScrolled(id, from_top, from_bottom) => {
@@ -54,6 +55,14 @@ impl App {
                 }
             }
             Message::ChatKey(key) => return self.chat_key(key),
+            Message::Shortcut(shortcut) => return self.shortcut(shortcut),
+            Message::Find(id, query) => {
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.find = Some(query);
+                    tab.shown = chat::PAGE;
+                }
+            }
+            Message::CloseFind(id) => return self.close_find(id),
             Message::Send(id) => {
                 let Some(tab) = self.tab_mut(id) else {
                     return Task::none();
@@ -64,7 +73,10 @@ impl App {
                     return Task::none();
                 }
                 tab.draft.clear();
+                // What was just sent might not match, and would seem to be lost.
+                tab.find = None;
                 tab.history.push(&text);
+                tab.active_at = Some(Instant::now());
                 tab.completion = None;
                 tab.suggesting = None;
                 // In a conversation, what you type goes to that player.
@@ -80,6 +92,11 @@ impl App {
                     self.send(LinkCmd::Respawn { tab: id });
                 }
             }
+            Message::CopyLine(id, line) => return self.copy_line(id, line),
+            Message::CopyDone(id, line) => {
+                self.copied.take_if(|copied| *copied == (id, line));
+            }
+            Message::ToggleIgnore(id, name) => self.toggle_ignore(id, name),
             Message::ShowThread(id, name) => {
                 if let Some(tab) = self.tab_mut(id) {
                     tab.open_thread(name);
@@ -103,6 +120,92 @@ impl App {
             _ => unreachable!("App::update routes only this group's messages here"),
         }
         Task::none()
+    }
+
+    pub(super) fn shortcut(&mut self, shortcut: Shortcut) -> Task<Message> {
+        if self.screen != Screen::Main || self.menu_open {
+            return Task::none();
+        }
+        let current = match self.view {
+            View::Tab(id) => self.tabs.iter().position(|tab| tab.id == id),
+            _ => None,
+        };
+        let count = self.tabs.len();
+        let target = match shortcut {
+            // From the server list or a settings page, to the first or the last tab.
+            Shortcut::NextTab => (count > 0).then(|| current.map_or(0, |i| (i + 1) % count)),
+            Shortcut::PreviousTab => {
+                (count > 0).then(|| current.map_or(count - 1, |i| (i + count - 1) % count))
+            }
+            Shortcut::Tab(index) => (index < count).then_some(index),
+            Shortcut::CloseTab | Shortcut::Find | Shortcut::Escape => {
+                let View::Tab(id) = self.view else {
+                    return Task::none();
+                };
+                return match shortcut {
+                    Shortcut::CloseTab => self.update(Message::CloseTab(id)),
+                    Shortcut::Find => self.open_find(id),
+                    _ if self.tab(id).is_some_and(|tab| tab.find.is_some()) => self.close_find(id),
+                    _ => Task::none(),
+                };
+            }
+        };
+        let Some(index) = target else {
+            return Task::none();
+        };
+        self.show_tab(self.tabs[index].id);
+        focus_chat_input()
+    }
+
+    fn open_find(&mut self, id: TabId) -> Task<Message> {
+        let Some(tab) = self.tab_mut(id) else {
+            return Task::none();
+        };
+        tab.find.get_or_insert_default();
+        tab.shown = chat::PAGE;
+        use iced::widget::operation;
+        Task::batch([
+            operation::focus(FIND_INPUT),
+            operation::select_all(FIND_INPUT),
+        ])
+    }
+
+    fn close_find(&mut self, id: TabId) -> Task<Message> {
+        if let Some(tab) = self.tab_mut(id) {
+            tab.find = None;
+            tab.shown = chat::PAGE;
+        }
+        focus_chat_input()
+    }
+
+    /// The command a tab runs to stay active, and how often, while it is online and alive.
+    pub(super) fn stay_command(&self, tab: &Tab) -> Option<(&str, std::time::Duration)> {
+        if tab.phase != Phase::Online || tab.dead.is_some() {
+            return None;
+        }
+        self.settings.servers[self.server_index(&tab.address)?].stay_active_run()
+    }
+
+    /// Runs the command in every tab that has sent nothing for its interval.
+    fn stay_active_tick(&mut self, now: Instant) {
+        let mut due = Vec::new();
+        for index in 0..self.tabs.len() {
+            let tab = &self.tabs[index];
+            let Some((command, every)) = self.stay_command(tab) else {
+                continue;
+            };
+            match tab.active_at {
+                Some(at) if now.saturating_duration_since(at) < every => {}
+                Some(_) => due.push((index, command.to_string())),
+                // The wait starts at the first tick after joining or a change.
+                None => self.tabs[index].active_at = Some(now),
+            }
+        }
+        for (index, text) in due {
+            self.tabs[index].active_at = Some(now);
+            let tab = self.tabs[index].id;
+            self.send(LinkCmd::Chat { tab, text });
+        }
     }
 
     /// Up/Down walk the tab's sent lines; Tab completes player names in chat and asks the
@@ -184,6 +287,7 @@ impl App {
                 if tab.phase == Phase::Online && tab.dead.is_none() {
                     // Not `Chat`: the server wrote this line, so it must never go out
                     // signed as us. Core holds back any that would be (`CommandHeld`).
+                    tab.active_at = Some(Instant::now());
                     self.send(LinkCmd::ClickCommand { tab: id, command });
                 } else {
                     tab.draft = command;
@@ -192,6 +296,78 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    /// Copies a right-clicked chat line, without its time, and marks it for a moment.
+    pub(super) fn copy_line(&mut self, id: TabId, line: u64) -> Task<Message> {
+        let found = self
+            .tab(id)
+            .and_then(|tab| tab.lines.iter().find(|l| l.id == line));
+        let Some(text) = found.map(|l| l.kind.text()) else {
+            return Task::none();
+        };
+        self.copied = Some((id, line));
+        Task::batch([
+            iced::clipboard::write(text),
+            // In a block, so the timer is made on the runtime that polls it.
+            Task::perform(async { tokio::time::sleep(COPIED_FOR).await }, move |()| {
+                Message::CopyDone(id, line)
+            }),
+        ])
+    }
+
+    /// Starts or stops ignoring a player on the tab's server, and says which in the tab.
+    pub(super) fn toggle_ignore(&mut self, id: TabId, name: String) {
+        let Some(tab) = self.tab(id) else {
+            return;
+        };
+        if tab.who.name().eq_ignore_ascii_case(&name) {
+            return;
+        }
+        let note = match self.server_index(&tab.address) {
+            None => "Add this server to your list to ignore players.".to_string(),
+            Some(index) => {
+                let server = &mut self.settings.servers[index];
+                let ignoring = !server.ignores(&name);
+                if ignoring {
+                    server.ignored.push(name.clone());
+                } else {
+                    server.ignored.retain(|i| !i.eq_ignore_ascii_case(&name));
+                }
+                self.save_settings();
+                if ignoring {
+                    format!("Ignoring {name}. Right-click the name again to stop.")
+                } else {
+                    format!("No longer ignoring {name}.")
+                }
+            }
+        };
+        if let Some(tab) = self.tab_mut(id) {
+            tab.push(Kind::Note(note));
+        }
+    }
+
+    /// Whether a received line comes from a player ignored on the tab's server. Our own
+    /// lines, and our whispers to an ignored player, are always shown.
+    fn is_ignored(&self, id: TabId, kind: &Kind, from: &[String], chat_type: Option<&str>) -> bool {
+        let Some(tab) = self.tab(id) else {
+            return false;
+        };
+        let Some(index) = self.server_index(&tab.address) else {
+            return false;
+        };
+        if chat_type == Some(chat::WHISPER_OUT) {
+            return false;
+        }
+        let server = &self.settings.servers[index];
+        // Plugin chat names no sender: take the name the line was split at.
+        let split = match kind {
+            Kind::Player { plain_name, .. } if from.is_empty() => Some(plain_name),
+            _ => None,
+        };
+        from.iter()
+            .chain(split)
+            .any(|name| !name.eq_ignore_ascii_case(tab.who.name()) && server.ignores(name))
     }
 
     pub(super) fn on_link(&mut self, event: LinkEvent) {
@@ -297,6 +473,7 @@ impl App {
                         format!("Connected to {} as {}", tab.address, tab.who.name())
                     };
                     tab.joined_once = true;
+                    tab.active_at = None;
                     tab.joined_at.get_or_insert_with(Instant::now);
                     tab.push(Kind::Note(note));
                 }
@@ -370,7 +547,20 @@ impl App {
                     listed.map_or(name, |p| p.name.clone())
                 });
                 let chat_type = incoming.chat_type.clone();
+                // Who it is from: the sender's names, or the whisper partner's.
+                let mut from: Vec<String> = incoming
+                    .sender
+                    .iter()
+                    .flat_map(|s| [s.name.clone(), s.display.clone()])
+                    .collect();
+                if chat_type.as_deref() == Some(chat::WHISPER_IN) {
+                    from.extend(with.clone());
+                }
                 let kind = Kind::from_chat(incoming, &tab.players);
+                // Dropped from view only: the chat log above keeps what the server sent.
+                if self.is_ignored(id, &kind, &from, chat_type.as_deref()) {
+                    return;
+                }
                 self.chat_line(id, kind, chat_type.as_deref(), current);
                 if let (Some(name), Some(tab)) = (with, self.tab_mut(id)) {
                     tab.file_whisper(&name, current);

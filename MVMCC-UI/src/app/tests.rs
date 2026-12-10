@@ -633,41 +633,6 @@ fn auto_reconnect_follows_the_servers_option() {
 }
 
 #[test]
-fn stay_active_follows_the_servers_option() {
-    let (mut app, id) = joined_tab();
-    let index = app.server_index("127.0.0.1:25565").unwrap();
-    let _ = app.update(Message::ShowServerOptions(index));
-    // Switched on: the live tab's session is told at once.
-    let _ = app.update(Message::StayActive(true));
-    assert!(app.settings.servers[index].stay_active);
-    assert!(
-        app.pending
-            .iter()
-            .any(|cmd| matches!(cmd, LinkCmd::StayActive { tab, on: true } if *tab == id))
-    );
-    // A new connection to that server starts with it on.
-    app.pending.clear();
-    let _ = app.update(Message::Reconnect(id));
-    assert!(app.pending.iter().any(|cmd| matches!(
-        cmd,
-        LinkCmd::Connect {
-            stay_active: true,
-            ..
-        }
-    )));
-    // Off again.
-    let _ = app.update(Message::ShowServerOptions(index));
-    app.pending.clear();
-    app.tab_mut(id).unwrap().phase = Phase::Online;
-    let _ = app.update(Message::StayActive(false));
-    assert!(
-        app.pending
-            .iter()
-            .any(|cmd| matches!(cmd, LinkCmd::StayActive { on: false, .. }))
-    );
-}
-
-#[test]
 fn a_tabs_chat_and_client_lines_are_logged() {
     use crate::chat::Incoming;
     let (mut app, id) = joined_tab();
@@ -931,4 +896,238 @@ x",
     ] {
         assert!(!is_web_url(bad), "{bad}");
     }
+}
+
+#[test]
+fn right_clicking_a_line_copies_it_and_marks_it_for_a_moment() {
+    let (mut app, id) = app_with_tab();
+    let _ = app.update(Message::ShowTab(id));
+    app.tab_mut(id).unwrap().lines.clear();
+    chat(&mut app, id, "Steve", "copy me", None);
+    let line = app.tab(id).unwrap().lines.last().unwrap();
+    assert_eq!(line.kind.text(), "<Steve> copy me");
+    let (line, time) = (line.id, line.time.clone());
+
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::{Event, Settings};
+    let messages = {
+        let mut sim =
+            iced_test::Simulator::with_size(Settings::default(), (900.0, 600.0), app.view());
+        // Rich text can't be searched for: the time is on the same row.
+        let found = sim.find(time.as_str()).expect("line on screen");
+        sim.point_at(found.visible_bounds().unwrap().center());
+        sim.simulate([Event::Mouse(Mouse::ButtonPressed(Button::Right))]);
+        sim.into_messages().collect::<Vec<_>>()
+    };
+    assert!(
+        matches!(messages[..], [Message::CopyLine(t, l)] if t == id && l == line),
+        "{messages:?}"
+    );
+
+    let _ = app.update(Message::CopyLine(id, line));
+    assert_eq!(app.copied, Some((id, line)));
+    // An older mark's timer leaves a newer one alone.
+    let _ = app.update(Message::CopyDone(id, line + 1));
+    assert_eq!(app.copied, Some((id, line)));
+    let _ = app.update(Message::CopyDone(id, line));
+    assert_eq!(app.copied, None);
+}
+
+#[test]
+fn ignored_players_are_not_shown_until_unignored() {
+    let (mut app, id) = app_with_tab();
+    let _ = app.update(Message::ShowTab(id));
+    app.tab_mut(id).unwrap().lines.clear();
+    let shown = |app: &App| {
+        let lines = &app.tab(id).unwrap().lines;
+        lines
+            .iter()
+            .filter(|l| !matches!(l.kind, Kind::Note(_)))
+            .map(|l| l.kind.text())
+            .collect::<Vec<_>>()
+    };
+
+    let _ = app.update(Message::ToggleIgnore(id, "steve".into()));
+    assert_eq!(app.settings.servers[0].ignored, ["steve"]);
+    chat(&mut app, id, "Steve", "spam", None);
+    chat(&mut app, id, "Steve", "psst", Some(chat::WHISPER_IN));
+    chat(&mut app, id, "Alex", "hello", None);
+    assert_eq!(shown(&app), ["<Alex> hello"]);
+    // Nothing from them leaves a mark either.
+    assert!(app.tab(id).unwrap().threads.is_empty());
+    assert!(!app.tab(id).unwrap().mentioned);
+
+    // Again, in any case, to stop.
+    let _ = app.update(Message::ToggleIgnore(id, "STEVE".into()));
+    assert!(app.settings.servers[0].ignored.is_empty());
+    chat(&mut app, id, "Steve", "back", None);
+    assert_eq!(shown(&app), ["<Alex> hello", "<Steve> back"]);
+
+    // Ourselves can't be ignored.
+    let _ = app.update(Message::ToggleIgnore(id, "tester".into()));
+    assert!(app.settings.servers[0].ignored.is_empty());
+
+    // The options page edits the same list.
+    let _ = app.update(Message::ShowServerOptions(0));
+    let _ = app.update(Message::Ignored("Alex, ".into()));
+    assert_eq!(app.settings.servers[0].ignored, ["Alex"]);
+    assert_eq!(app.ignored_draft, "Alex, ");
+}
+
+#[test]
+fn shortcuts_switch_and_close_tabs() {
+    let (mut app, first) = app_with_tab();
+    let who = Who::Offline("Tester".into());
+    let second = app.add_tab("Other".into(), "127.0.0.2:25565".into(), who);
+    let press = |app: &mut App, shortcut| {
+        let _ = app.update(Message::Shortcut(shortcut));
+        app.view
+    };
+    let _ = app.update(Message::ShowServers);
+    assert_eq!(press(&mut app, Shortcut::NextTab), View::Tab(first));
+    assert_eq!(press(&mut app, Shortcut::NextTab), View::Tab(second));
+    assert_eq!(press(&mut app, Shortcut::NextTab), View::Tab(first));
+    assert_eq!(press(&mut app, Shortcut::PreviousTab), View::Tab(second));
+    assert_eq!(press(&mut app, Shortcut::Tab(0)), View::Tab(first));
+    // No tab at that number: nothing happens.
+    assert_eq!(press(&mut app, Shortcut::Tab(8)), View::Tab(first));
+    // Not under the account menu.
+    app.menu_open = true;
+    assert_eq!(press(&mut app, Shortcut::CloseTab), View::Tab(first));
+    app.menu_open = false;
+    press(&mut app, Shortcut::CloseTab);
+    assert!(app.tab(first).is_none());
+    assert_eq!(app.tabs.len(), 1);
+}
+
+#[test]
+fn find_shows_only_the_matching_lines_until_closed() {
+    let (mut app, id) = app_with_tab();
+    let _ = app.update(Message::ShowTab(id));
+    app.tab_mut(id).unwrap().lines.clear();
+    chat(&mut app, id, "Steve", "the Diamond is here", None);
+    chat(&mut app, id, "Alex", "no luck", None);
+    let shown = |app: &App| {
+        let lines = app.tab(id).unwrap().visible_lines();
+        lines.map(|l| l.kind.text()).collect::<Vec<_>>()
+    };
+    let _ = app.update(Message::Shortcut(Shortcut::Find));
+    assert_eq!(shown(&app).len(), 2);
+    let _ = app.update(Message::Find(id, "diamond".into()));
+    assert_eq!(shown(&app), ["<Steve> the Diamond is here"]);
+    // The sender counts too.
+    let _ = app.update(Message::Find(id, "ALEX".into()));
+    assert_eq!(shown(&app), ["<Alex> no luck"]);
+    let _ = app.update(Message::Shortcut(Shortcut::Escape));
+    assert_eq!(app.tab(id).unwrap().find, None);
+    assert_eq!(shown(&app).len(), 2);
+
+    // Sending closes it, so the sent line can be seen.
+    let _ = app.update(Message::Shortcut(Shortcut::Find));
+    type_text(&mut app, id, "hi");
+    let _ = app.update(Message::Send(id));
+    assert_eq!(app.tab(id).unwrap().find, None);
+
+    assert_eq!(chat::find_ranges("Abab ab", "AB"), [0..2, 2..4, 5..7]);
+    assert_eq!(chat::find_ranges("Über über", "über"), [0..5, 6..11]);
+    assert!(chat::find_ranges("abc", "").is_empty());
+}
+
+#[test]
+fn keys_map_to_shortcuts() {
+    use iced::keyboard::key::{Code, Named, Physical};
+    use iced::keyboard::{Event, Key, Location, Modifiers};
+    let press = |key: Key, code: Code, modifiers: Modifiers| {
+        let event = iced::Event::Keyboard(Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Code(code),
+            location: Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        });
+        let window = iced::window::Id::unique();
+        match super::shortcut_key(event, iced::event::Status::Ignored, window) {
+            Some(Message::Shortcut(shortcut)) => Some(shortcut),
+            _ => None,
+        }
+    };
+    let letter = |c: &str| Key::Character(c.into());
+    let (ctrl, shift) = (Modifiers::CTRL, Modifiers::SHIFT);
+    let tab = Key::Named(Named::Tab);
+    assert_eq!(press(tab.clone(), Code::Tab, ctrl), Some(Shortcut::NextTab));
+    assert_eq!(
+        press(tab.clone(), Code::Tab, ctrl | shift),
+        Some(Shortcut::PreviousTab)
+    );
+    // Plain Tab completes names.
+    assert_eq!(press(tab, Code::Tab, Modifiers::empty()), None);
+    assert_eq!(press(letter("f"), Code::KeyF, ctrl), Some(Shortcut::Find));
+    assert_eq!(
+        press(letter("w"), Code::KeyW, ctrl),
+        Some(Shortcut::CloseTab)
+    );
+    assert_eq!(
+        press(letter("1"), Code::Digit1, ctrl),
+        Some(Shortcut::Tab(0))
+    );
+    assert_eq!(
+        press(letter("9"), Code::Digit9, ctrl),
+        Some(Shortcut::Tab(8))
+    );
+    // A Russian layout: the key where F is.
+    assert_eq!(press(letter("а"), Code::KeyF, ctrl), Some(Shortcut::Find));
+    // AltGr, which Windows reports as Ctrl+Alt, is typing.
+    assert_eq!(press(letter("w"), Code::KeyW, ctrl | Modifiers::ALT), None);
+    assert_eq!(press(letter("w"), Code::KeyW, Modifiers::empty()), None);
+}
+
+#[test]
+fn a_stay_active_command_runs_only_after_a_quiet_spell() {
+    let (mut app, id) = joined_tab();
+    let index = app.server_index("127.0.0.1:25565").unwrap();
+    let _ = app.update(Message::ShowServerOptions(index));
+    assert_eq!(app.stay_every_draft, "30");
+    let _ = app.update(Message::StayActive(true));
+    // Switched on, the command is there to see.
+    assert_eq!(app.settings.servers[index].stay_active_command, "/list");
+    let _ = app.update(Message::StayActiveCommand("/ping".into()));
+    let _ = app.update(Message::StayActiveEvery("60".into()));
+    app.pending.clear();
+    let sent = |app: &mut App| {
+        let commands = app.pending.drain(..);
+        commands
+            .filter_map(|cmd| match cmd {
+                LinkCmd::Chat { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let start = std::time::Instant::now();
+    let at = |app: &mut App, secs: u64| {
+        let now = start + std::time::Duration::from_secs(secs);
+        let _ = app.update(Message::StayActiveTick(now));
+        sent(app)
+    };
+    assert!(at(&mut app, 0).is_empty());
+    assert!(at(&mut app, 59).is_empty());
+    assert_eq!(at(&mut app, 60), ["/ping"]);
+    assert!(at(&mut app, 61).is_empty());
+    assert_eq!(at(&mut app, 120), ["/ping"]);
+
+    // Editing starts the wait over, and plain text is never sent.
+    let _ = app.update(Message::StayActiveCommand("hello".into()));
+    assert!(at(&mut app, 500).is_empty());
+    assert!(at(&mut app, 900).is_empty());
+
+    // Dead or offline: nothing.
+    let _ = app.update(Message::StayActiveCommand("/ping".into()));
+    app.tab_mut(id).unwrap().phase = Phase::Offline;
+    assert!(at(&mut app, 1000).is_empty());
+    assert!(at(&mut app, 2000).is_empty());
+
+    // Out of range is held to it.
+    assert_eq!(store::stay_active_secs(1), 5);
+    assert_eq!(store::stay_active_secs(0), 30);
 }

@@ -43,7 +43,7 @@ MVMCC-UI ──events/commands──► MVMCC-Core ──Minecraft protocol─�
 - Rendering of any kind (MVMCC-UI's job).
 - Bedrock Edition.
 - Modded servers that require client mods to join (Forge/NeoForge mod handshakes).
-- Gameplay automation beyond what's needed to stay connected (anti-AFK is opt-in and minimal).
+- Gameplay automation beyond what's needed to stay connected.
 - Bot farms: many accounts × many servers with staggered logins.
 - IPC or any local API. Frontends link Core in-process.
 - Publishing to crates.io.
@@ -115,7 +115,7 @@ crates/
   mvmcc-proto/      framing, VarInt/VarLong, NBT, zlib, AES-CFB8, packet codecs, skip-by-length
   mvmcc-auth/       Microsoft/Xbox/Minecraft auth, token cache, player certificates, offline profiles
   mvmcc-common/     shared by every protocol: events, commands, errors, transport (framing, compression, encryption, capture), sign-in
-  mvmcc-v47/        Minecraft 1.8 to 1.8.9 only: login encryption, join, chat, player list, kicks, gravity, anti-AFK
+  mvmcc-v47/        Minecraft 1.8 to 1.8.9 only: login encryption, join, chat, player list, kicks, gravity
   mvmcc-v777/       Minecraft 26.3 only: login, config, play, keepalive, signing, acks, transfer, packet layouts
   mvmcc-session/    front door: version check, picks the protocol crate, status ping, UDP query, reconnect delays
   mvmcc-chat/       ChatComponent model; legacy §, JSON and NBT → normalized; translation keys; plain text
@@ -162,7 +162,6 @@ log = "logs/{server}/{date}.jsonl"
 
 - **`conformance` mode:** runs MVMCC-CI scenario files and emits machine-readable results **with evidence** (frame sequence numbers, decoded values, kick reasons). No evidence, no pass.
 - **Frame capture:** an optional dump of every frame after decryption and decompression, used for CI fixtures and debugging.
-- Anti-AFK is **off by default**, and opt-in per connection.
 
 ---
 

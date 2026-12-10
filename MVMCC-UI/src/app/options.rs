@@ -19,6 +19,9 @@ impl App {
                 self.themes_open = false;
                 self.default_keywords_draft =
                     self.settings.server_defaults.alerts.keywords.join(", ");
+                self.default_stay_every_draft =
+                    store::stay_active_secs(self.settings.server_defaults.stay_active_secs)
+                        .to_string();
             }
             Message::Notifications(on) => {
                 self.settings.mute_notifications = !on;
@@ -34,6 +37,15 @@ impl App {
                     }
                     DefaultChange::Notify(on) => defaults.notify = on,
                     DefaultChange::StayActive(on) => defaults.stay_active = on,
+                    DefaultChange::StayActiveEvery(text) => {
+                        if let Ok(secs) = text.trim().parse() {
+                            defaults.stay_active_secs = secs;
+                        }
+                        self.default_stay_every_draft = text;
+                    }
+                    DefaultChange::StayActiveCommand(command) => {
+                        defaults.stay_active_command = command;
+                    }
                     DefaultChange::AutoReconnect(on) => defaults.auto_reconnect = on,
                     DefaultChange::WhisperThreads(on) => defaults.whispers.threads = on,
                     DefaultChange::WhisperIncoming(line) => defaults.whispers.incoming = line,
@@ -159,6 +171,9 @@ impl App {
                         None => self.active.clone(),
                     };
                     self.keywords_draft = server.alerts.keywords.join(", ");
+                    self.ignored_draft = server.ignored.join(", ");
+                    self.stay_every_draft =
+                        store::stay_active_secs(server.stay_active_secs).to_string();
                     self.picker = None;
                     self.view = View::ServerOptions(index);
                 }
@@ -166,6 +181,20 @@ impl App {
             Message::HighlightName(on) => {
                 if let Some(alerts) = self.options_alerts() {
                     alerts.highlight_name = on;
+                    self.save_settings();
+                }
+            }
+            Message::Ignored(text) => {
+                // Names as typed in one box, like keywords.
+                let names = store::parse_keywords(&text);
+                self.ignored_draft = text;
+                let View::ServerOptions(index) = self.view else {
+                    return Task::none();
+                };
+                if let Some(server) = self.settings.servers.get_mut(index)
+                    && server.ignored != names
+                {
+                    server.ignored = names;
                     self.save_settings();
                 }
             }
@@ -209,26 +238,16 @@ impl App {
                 }
             }
             Message::StayActive(on) => {
-                let View::ServerOptions(index) = self.view else {
-                    return Task::none();
-                };
-                let Some(server) = self.settings.servers.get_mut(index) else {
-                    return Task::none();
-                };
-                server.stay_active = on;
-                let key = store::server_key(&server.address);
-                self.save_settings();
-                let live: Vec<TabId> = self
-                    .tabs
-                    .iter()
-                    .filter(|tab| {
-                        tab.phase != Phase::Offline && store::server_key(&tab.address) == key
-                    })
-                    .map(|tab| tab.id)
-                    .collect();
-                for tab in live {
-                    self.send(LinkCmd::StayActive { tab, on });
+                self.change_stay_active(|server| server.stay_active = on);
+            }
+            Message::StayActiveEvery(text) => {
+                if let Ok(secs) = text.trim().parse() {
+                    self.change_stay_active(|server| server.stay_active_secs = secs);
                 }
+                self.stay_every_draft = text;
+            }
+            Message::StayActiveCommand(command) => {
+                self.change_stay_active(|server| server.stay_active_command = command);
             }
             Message::Notify(on) => {
                 let View::ServerOptions(index) = self.view else {
@@ -245,6 +264,25 @@ impl App {
             _ => unreachable!("App::update routes only this group's messages here"),
         }
         Task::none()
+    }
+
+    /// Changes the stay-active settings of the server whose options page is open. Its tabs'
+    /// wait starts over, so a half-typed command isn't run.
+    fn change_stay_active(&mut self, change: impl FnOnce(&mut store::SavedServer)) {
+        let View::ServerOptions(index) = self.view else {
+            return;
+        };
+        let Some(server) = self.settings.servers.get_mut(index) else {
+            return;
+        };
+        change(server);
+        let key = store::server_key(&server.address);
+        self.save_settings();
+        for tab in &mut self.tabs {
+            if store::server_key(&tab.address) == key {
+                tab.active_at = None;
+            }
+        }
     }
 
     pub(super) fn pick_language(&mut self, code: Option<String>) {

@@ -164,6 +164,51 @@ impl Kind {
     }
 }
 
+impl Kind {
+    /// The line as the text it reads as: what is copied, and what find searches.
+    pub fn text(&self) -> String {
+        match self {
+            Kind::Player { name, body, .. } => {
+                format!("{} {}", spans_to_plain(name), spans_to_plain(body))
+            }
+            Kind::Joined(spans) => format!("{} joined", spans_to_plain(spans)),
+            Kind::Left(spans) => format!("{} left", spans_to_plain(spans)),
+            Kind::Whisper(spans) | Kind::Server(spans) => spans_to_plain(spans),
+            Kind::Note(text) => text.clone(),
+            Kind::Problem(problem) => {
+                format!("{}: {}", problem.title, spans_to_plain(&problem.detail))
+            }
+        }
+    }
+}
+
+/// Where `query` appears in `text`, ignoring case: byte ranges that don't overlap.
+pub fn find_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
+    let needle: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+    let mut found = Vec::new();
+    let mut from = 0;
+    while !needle.is_empty() && from < text.len() {
+        let mut matched = 0;
+        let end = text[from..].char_indices().find_map(|(at, c)| {
+            for lower in c.to_lowercase() {
+                if needle.get(matched) != Some(&lower) {
+                    return Some(None);
+                }
+                matched += 1;
+            }
+            (matched == needle.len()).then_some(Some(from + at + c.len_utf8()))
+        });
+        match end.flatten() {
+            Some(end) => {
+                found.push(from..end);
+                from = end;
+            }
+            None => from += text[from..].chars().next().map_or(1, char::len_utf8),
+        }
+    }
+    found
+}
+
 /// Rule 1: the decoration before the message is the nick; nothing may follow the message.
 fn split_at_content(
     spans: &[Span],
@@ -317,6 +362,8 @@ fn slice_spans(spans: &[Span], start: usize, end: usize) -> Vec<Span> {
 }
 
 pub struct Line {
+    /// Tells lines apart within a tab; older ones are trimmed away.
+    pub id: u64,
     pub time: String,
     pub kind: Kind,
     /// Mention ranges in the body's text, highlighted when drawn.
@@ -358,6 +405,8 @@ pub struct Tab {
     pub vitals: Option<(f32, i32)>,
     /// Lines sent from this tab, for Up/Down.
     pub history: History,
+    /// What the find box holds, while it is open: only lines containing it are shown.
+    pub find: Option<String>,
     /// The Tab completion in progress, while the draft still shows its current match.
     pub completion: Option<Completion>,
     /// A command-suggestion request waiting for the server: its id and the draft sent.
@@ -374,6 +423,9 @@ pub struct Tab {
     pub retries: u32,
     /// When this connection first reached play.
     pub joined_at: Option<Instant>,
+    /// When something was last sent, for the stay-active command; `None` starts its wait
+    /// afresh.
+    pub active_at: Option<Instant>,
 }
 
 impl Tab {
@@ -475,13 +527,18 @@ impl Tab {
 
     /// The lines of the view being shown.
     pub fn visible_lines(&self) -> impl DoubleEndedIterator<Item = &Line> {
+        let query = self.find.as_deref().unwrap_or_default();
         self.lines
             .iter()
             .filter(|line| self.thread.is_none() || line.with == self.thread)
+            .filter(move |line| {
+                query.is_empty() || !find_ranges(&line.kind.text(), query).is_empty()
+            })
     }
 
     pub fn push_marked(&mut self, kind: Kind, highlights: Vec<Range<usize>>, mention: bool) {
         self.lines.push(Line {
+            id: self.lines.last().map_or(0, |line| line.id + 1),
             time: chrono::Local::now().format("%H:%M").to_string(),
             kind,
             highlights,

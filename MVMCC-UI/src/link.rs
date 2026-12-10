@@ -62,23 +62,12 @@ impl Who {
     }
 }
 
-/// How often anti-AFK shows activity when nothing else has: well inside vanilla's
-/// shortest idle timeout (1 minute).
-const ANTI_AFK_EVERY: Duration = Duration::from_secs(30);
-
 #[derive(Debug, Clone)]
 pub enum LinkCmd {
     Connect {
         tab: TabId,
         address: String,
         who: Who,
-        /// Turn anti-AFK on for this session.
-        stay_active: bool,
-    },
-    /// Turn anti-AFK on or off for the tab's live session.
-    StayActive {
-        tab: TabId,
-        on: bool,
     },
     Chat {
         tab: TabId,
@@ -257,7 +246,7 @@ async fn drive(mut cmds: UnboundedReceiver<LinkCmd>, out: Out) {
             cmd = cmds.recv() => {
                 let Some(cmd) = cmd else { break };
                 match cmd {
-                    LinkCmd::Connect { tab, address, who, stay_active } => {
+                    LinkCmd::Connect { tab, address, who } => {
                         log::info!("tab {tab}: connecting to {address} as {}", who.name());
                         if let Some((_, old)) = sessions.remove(&tab) {
                             let _ = old.disconnect().await;
@@ -275,9 +264,6 @@ async fn drive(mut cmds: UnboundedReceiver<LinkCmd>, out: Out) {
                                     // Queued before login finishes, so the first
                                     // client_information already carries it.
                                     let _ = handle.set_client_settings(settings).await;
-                                    if stay_active {
-                                        let _ = handle.set_anti_afk(Some(ANTI_AFK_EVERY)).await;
-                                    }
                                     if merged_tx.send(Merged::Ready(tab, this, handle)).is_err() {
                                         return;
                                     }
@@ -293,11 +279,6 @@ async fn drive(mut cmds: UnboundedReceiver<LinkCmd>, out: Out) {
                                 }
                             }
                         });
-                    }
-                    LinkCmd::StayActive { tab, on } => {
-                        if let Some((_, handle)) = sessions.get(&tab) {
-                            let _ = handle.set_anti_afk(on.then_some(ANTI_AFK_EVERY)).await;
-                        }
                     }
                     LinkCmd::Chat { tab, text } => {
                         if let Some((_, handle)) = sessions.get(&tab) {

@@ -136,20 +136,6 @@ impl Conn {
             == packet_id(
                 State::Play,
                 Direction::Clientbound,
-                "minecraft:set_held_slot",
-            )?
-        {
-            if let Ok(slot) = Reader::new(body).varint() {
-                if (0..9).contains(&slot) {
-                    self.held_slot = slot as i16;
-                }
-            }
-            return Ok(true);
-        }
-        if id
-            == packet_id(
-                State::Play,
-                Direction::Clientbound,
                 "minecraft:entity_event",
             )?
         {

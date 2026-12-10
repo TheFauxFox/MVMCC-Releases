@@ -12,7 +12,7 @@ use crate::lang;
 use crate::style::{self, BOLD, SEMIBOLD};
 use crate::ui::dropdown::dropdown;
 use crate::ui::server_options::{
-    highlight_row, keywords_row, notify_row, reconnect_row, stay_active_row, whisper_rows,
+    highlight_row, keywords_row, notify_row, reconnect_row, stay_active_rows, whisper_rows,
 };
 use crate::ui::widgets::hrule;
 
@@ -159,9 +159,14 @@ fn defaults(app: &App) -> Element<'_, Message> {
             DefaultChange::Keywords(text)
         )),
         hrule(),
-        stay_active_row(defaults.stay_active, |on| Message::Default(
-            DefaultChange::StayActive(on)
-        )),
+        stay_active_rows(
+            defaults.stay_active,
+            &app.default_stay_every_draft,
+            &defaults.stay_active_command,
+            |on| Message::Default(DefaultChange::StayActive(on)),
+            |text| Message::Default(DefaultChange::StayActiveEvery(text)),
+            |text| Message::Default(DefaultChange::StayActiveCommand(text)),
+        ),
         hrule(),
         reconnect_row(defaults.auto_reconnect, |on| Message::Default(
             DefaultChange::AutoReconnect(on)

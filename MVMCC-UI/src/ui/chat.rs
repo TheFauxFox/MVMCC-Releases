@@ -3,11 +3,14 @@
 use iced::alignment::Horizontal;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, button, column, container, row, scrollable, space, text, text_input};
-use iced::{Center, Element, Fill, Font, Padding};
+use iced::widget::{
+    Column, button, column, container, mouse_area, row, scrollable, space, text, text_input,
+};
+use iced::{Center, Color, Element, Fill, Font, Padding};
+use mvmcc_chat::{Span, spans_to_plain};
 
-use crate::app::{App, CHAT_INPUT, Message, Ping};
-use crate::chat::{Kind, Line, Phase, Tab};
+use crate::app::{App, CHAT_INPUT, FIND_INPUT, Message, Ping};
+use crate::chat::{self, Kind, Line, Phase, Tab};
 use crate::font;
 use crate::link::TabId;
 use crate::store;
@@ -75,13 +78,20 @@ pub fn view<'a>(app: &'a App, tab: &'a Tab) -> Element<'a, Message> {
     }
 
     let compact = app.settings.compact;
+    let query = tab.find.as_deref().unwrap_or_default();
+    // Newest first, so a search stops once it has a page.
+    let mut lines: Vec<&Line> = tab.visible_lines().rev().take(tab.shown).collect();
+    lines.reverse();
+    let none_found = !query.is_empty() && lines.is_empty();
     let log = scrollable(
         Column::with_children({
             let (width, time) = (nick_width(tab), time_width());
-            let skip = tab.visible_lines().count().saturating_sub(tab.shown);
-            tab.visible_lines()
-                .skip(skip)
-                .map(move |line| line_view(tab.id, width, time, compact, line))
+            lines.into_iter().map(move |line| {
+                let copied = app.copied == Some((tab.id, line.id));
+                mouse_area(line_view(tab.id, width, time, compact, copied, query, line))
+                    .on_right_press(Message::CopyLine(tab.id, line.id))
+                    .into()
+            })
         })
         .spacing(if compact { 0 } else { 2 })
         .padding(if compact { [3, 10] } else { [8, 14] }),
@@ -176,6 +186,9 @@ pub fn view<'a>(app: &'a App, tab: &'a Tab) -> Element<'a, Message> {
     if app.whisper_options(&tab.address, &tab.who).is_some() && !tab.threads.is_empty() {
         page = page.push(thread_bar(tab)).push(hrule());
     }
+    if tab.find.is_some() {
+        page = page.push(find_bar(tab.id, query, none_found)).push(hrule());
+    }
     // The line above the chat box takes the tab's colour.
     let edge: Element<'_, Message> = match app.tab_colour(&tab.address, &tab.who) {
         Some(colour) => container(space().width(Fill).height(2))
@@ -194,6 +207,39 @@ pub fn view<'a>(app: &'a App, tab: &'a Tab) -> Element<'a, Message> {
             .style(style::pane),
     )
     .into()
+}
+
+/// The box that narrows the log to the lines containing what is typed.
+fn find_bar<'a>(id: TabId, query: &str, none_found: bool) -> Element<'a, Message> {
+    let mut bar = row![
+        text_input("Find in this chat", query)
+            .id(FIND_INPUT)
+            .on_input(move |value| Message::Find(id, value))
+            .padding([5, 8])
+            .size(13)
+            .width(320)
+            .style(style::field),
+    ]
+    .spacing(10)
+    .align_y(Center);
+    if none_found {
+        bar = bar.push(
+            text("No lines match")
+                .size(12)
+                .color(style::colours().muted),
+        );
+    }
+    bar = bar.push(space::horizontal()).push(
+        button(text("Close (Esc)").size(12))
+            .padding([4, 10])
+            .style(style::flat)
+            .on_press(Message::CloseFind(id)),
+    );
+    container(bar)
+        .padding([4, 14])
+        .width(Fill)
+        .style(style::pane)
+        .into()
 }
 
 /// All chat, then one button per private conversation, with a dot for unread ones.
@@ -356,13 +402,21 @@ fn time_width() -> f32 {
     }
 }
 
-fn line_view(
+fn line_view<'a>(
     tab: TabId,
     nick_width: f32,
     time_width: f32,
     compact: bool,
-    line: &Line,
-) -> Element<'_, Message> {
+    copied: bool,
+    find: &str,
+    line: &'a Line,
+) -> Element<'a, Message> {
+    // Mentions, and while finding, the matches.
+    let marks = |spans: &[Span]| {
+        let mut marks = line.highlights.clone();
+        marks.extend(chat::find_ranges(&spans_to_plain(spans), find));
+        marks
+    };
     let (nick_el, body_el): (Element<'_, Message>, Element<'_, Message>) = match &line.kind {
         Kind::Player {
             plain_name: _,
@@ -381,7 +435,7 @@ fn line_view(
                 ),
                 marked_chat_text(
                     body,
-                    &line.highlights,
+                    &marks(body),
                     tab,
                     style::colours().text,
                     Wrapping::Glyph,
@@ -429,7 +483,7 @@ fn line_view(
                 .into(),
             marked_chat_text(
                 spans,
-                &line.highlights,
+                &marks(spans),
                 tab,
                 style::colours().accent_hover,
                 Wrapping::Glyph,
@@ -444,7 +498,7 @@ fn line_view(
                 .into(),
             marked_chat_text(
                 spans,
-                &line.highlights,
+                &marks(spans),
                 tab,
                 style::colours().text,
                 Wrapping::Glyph,
@@ -529,7 +583,16 @@ fn line_view(
         container(body_el).width(Fill),
     ]
     .spacing(if compact { 8 } else { 10 });
-    if line.mention {
+    if copied {
+        let tint = Color {
+            a: 0.22,
+            ..style::colours().accent
+        };
+        container(row)
+            .width(Fill)
+            .style(style::block(tint, 0.0))
+            .into()
+    } else if line.mention {
         container(row)
             .width(Fill)
             .style(style::block(style::mention_line(), 0.0))

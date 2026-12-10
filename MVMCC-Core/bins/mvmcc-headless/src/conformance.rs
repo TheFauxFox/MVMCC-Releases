@@ -118,15 +118,6 @@ pub async fn run(args: &[String]) -> i32 {
                 Ok(info) => (true, Some(query_json(&info)), "query udp".into()),
                 Err(err) => (false, None, format!("query udp: {err}")),
             }
-        } else if let Some(every_ms) = step["anti_afk_ms"].as_u64() {
-            // 0 turns it off.
-            let every = (every_ms > 0).then(|| Duration::from_millis(every_ms));
-            let ok = handle.set_anti_afk(every).await.is_ok();
-            (
-                ok,
-                ok.then_some(json!({ "anti_afk_ms": every_ms })),
-                format!("anti-afk {every_ms}"),
-            )
         } else if step["client_settings"].is_object() {
             // { "client_settings": { "locale": "de_de", "chat_mode": "hidden", "skin_parts": 64 } }
             let fields = &step["client_settings"];

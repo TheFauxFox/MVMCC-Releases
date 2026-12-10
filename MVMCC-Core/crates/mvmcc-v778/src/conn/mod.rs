@@ -66,14 +66,8 @@ struct Conn {
     motion: Motion,
     /// The latest suggestion request (id, text), so its reply's range can be mapped back.
     suggest: Option<(i32, String)>,
-    /// Anti-AFK: show activity after this long without any (off when `None`).
-    anti_afk: Option<Duration>,
     /// What `client_information` says; kept across transfers.
     settings: crate::ClientSettings,
-    /// When we last did something the server counts as activity.
-    last_activity: Instant,
-    /// The selected hotbar slot, as the server last set it (`set_held_slot`).
-    held_slot: i16,
     /// The server's command tree, to find the arguments `/text` must sign.
     commands: Option<crate::packets::commands::Tree>,
     /// Our entity id in this world (`login`), to spot our own `entity_event`s.
@@ -116,7 +110,6 @@ pub(crate) async fn run(
     };
     let mut carried_profile = profile;
     let mut carried_cookies = HashMap::new();
-    let mut carried_anti_afk = None;
     let mut carried_settings = crate::ClientSettings::default();
     let mut carried_capture = crate::capture::Capture::open(&host, port, crate::version());
     let mut current = Some(stream);
@@ -149,10 +142,7 @@ pub(crate) async fn run(
             dead: false,
             motion: Motion::new(),
             suggest: None,
-            anti_afk: carried_anti_afk,
             settings: carried_settings.clone(),
-            last_activity: Instant::now(),
-            held_slot: 0,
             commands: None,
             entity_id: None,
             op_level: 0,
@@ -216,10 +206,7 @@ pub(crate) async fn run(
                             READ_TIMEOUT.as_secs()
                         )))
                     }
-                    Ok(()) => match conn.keep_active().await {
-                        Ok(()) => conn.client_tick_end().await.map(|()| true),
-                        Err(err) => Err(err),
-                    },
+                    Ok(()) => conn.client_tick_end().await.map(|()| true),
                     Err(err) => Err(err),
                 },
             };
@@ -240,7 +227,6 @@ pub(crate) async fn run(
         let redirect = conn.transfer.take();
         carried_profile = conn.profile.take();
         carried_cookies = std::mem::take(&mut conn.cookies);
-        carried_anti_afk = conn.anti_afk;
         carried_settings = std::mem::take(&mut conn.settings);
         carried_capture = conn.link.capture.take();
         match redirect {
@@ -265,30 +251,7 @@ fn closed_by_peer(err: &SessionError) -> bool {
     )
 }
 
-/// Anti-AFK never acts more often than this.
-const MIN_ANTI_AFK: Duration = Duration::from_secs(5);
-
 impl Conn {
-    /// Anti-AFK: after `anti_afk` without activity, select the current hotbar slot again.
-    /// Vanilla resets its idle timer for any valid slot, even the one already selected
-    /// (`ServerGamePacketListenerImpl.handleSetCarriedItem`), so nothing visibly changes.
-    /// An arm swing doesn't count there.
-    pub(super) async fn keep_active(&mut self) -> Result<(), SessionError> {
-        let Some(every) = self.anti_afk else {
-            return Ok(());
-        };
-        if !self.play || self.last_activity.elapsed() < every {
-            return Ok(());
-        }
-        let mut out = Writer::new();
-        out.i16(self.held_slot);
-        self.send(State::Play, "minecraft:set_carried_item", out.into_vec())
-            .await?;
-        self.last_activity = Instant::now();
-        log::debug!("anti-AFK: selected hotbar slot {} again", self.held_slot);
-        Ok(())
-    }
-
     /// Runs one command from the handle. `Ok(false)` ends the session.
     async fn command(
         &mut self,
@@ -376,11 +339,6 @@ impl Conn {
             #[cfg(feature = "fault-injection")]
             Some(Command::ChatSkippedIndex(text)) => {
                 self.chat(&text, ChatKind::SkippedIndex).await?
-            }
-            Some(Command::AntiAfk(every)) => {
-                self.anti_afk = every.map(|every| every.max(MIN_ANTI_AFK));
-                self.last_activity = Instant::now();
-                log::info!("anti-AFK {:?}", self.anti_afk);
             }
             Some(Command::ClientSettings(settings)) => {
                 log::info!(

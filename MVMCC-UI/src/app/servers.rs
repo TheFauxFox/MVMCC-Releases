@@ -195,6 +195,7 @@ impl App {
             dead: None,
             vitals: None,
             history: History::default(),
+            find: None,
             completion: None,
             suggesting: None,
             mentioned: false,
@@ -203,6 +204,7 @@ impl App {
             retry_at: None,
             retries: 0,
             joined_at: None,
+            active_at: None,
             threads: Vec::new(),
             thread: None,
             drafts: Default::default(),
@@ -239,14 +241,10 @@ impl App {
         tab.push(Kind::Note(note));
         let address = tab.address.clone();
         let who = tab.who.clone();
-        let stay_active = self
-            .server_index(&address)
-            .is_some_and(|i| self.settings.servers[i].stay_active);
         self.send(LinkCmd::Connect {
             tab: id,
             address,
             who,
-            stay_active,
         });
     }
 }

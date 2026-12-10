@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+
 use serde::{Deserialize, Serialize};
 
 use crate::vault;
@@ -178,9 +179,18 @@ pub struct SavedServer {
     /// What counts as a mention on this server.
     #[serde(default)]
     pub alerts: Alerts,
+    /// Players whose chat and whispers are not shown.
+    #[serde(default)]
+    pub ignored: Vec<String>,
     /// Anti-AFK: keep the session looking active so the server's idle kick doesn't fire.
     #[serde(default)]
     pub stay_active: bool,
+    /// Seconds of quiet before it acts; 0 is the default (see `stay_active_secs`).
+    #[serde(default)]
+    pub stay_active_secs: u32,
+    /// The command it runs. Servers saved before there was one get the default.
+    #[serde(default = "stay_active_command")]
+    pub stay_active_command: String,
     /// Rejoin by itself after the connection ends. On unless switched off.
     #[serde(default = "on")]
     pub auto_reconnect: bool,
@@ -210,10 +220,46 @@ impl SavedServer {
             .unwrap_or(self.notify_default)
     }
 
+    /// Whether this player's chat and whispers are hidden.
+    pub fn ignores(&self, name: &str) -> bool {
+        self.ignored.iter().any(|i| i.eq_ignore_ascii_case(name))
+    }
+
+    /// The command to run and how often, when that is switched on. Text that isn't a
+    /// command is never sent: it would be chat.
+    pub fn stay_active_run(&self) -> Option<(&str, Duration)> {
+        let command = self.stay_active_command.trim();
+        (self.stay_active && command.len() > 1 && command.starts_with('/'))
+            .then(|| (command, stay_active_every(self.stay_active_secs)))
+    }
+
     /// This account's private-message options here.
     pub fn whispers_for(&self, account: &str) -> &Whispers {
         self.whispers.get(account).unwrap_or(&self.whisper_default)
     }
+}
+
+/// Anti-AFK's interval: how long a server's setting may be, and its default, which is
+/// well inside vanilla's shortest idle timeout (1 minute).
+pub const STAY_ACTIVE_SECS: std::ops::RangeInclusive<u32> = 5..=3600;
+pub const STAY_ACTIVE_DEFAULT_SECS: u32 = 30;
+/// A command every server has, that any player may run and that changes nothing.
+pub const STAY_ACTIVE_DEFAULT_COMMAND: &str = "/list";
+
+fn stay_active_command() -> String {
+    STAY_ACTIVE_DEFAULT_COMMAND.into()
+}
+
+/// A saved number of seconds as the interval used.
+pub fn stay_active_secs(saved: u32) -> u32 {
+    match saved {
+        0 => STAY_ACTIVE_DEFAULT_SECS,
+        secs => secs.clamp(*STAY_ACTIVE_SECS.start(), *STAY_ACTIVE_SECS.end()),
+    }
+}
+
+fn stay_active_every(saved: u32) -> Duration {
+    Duration::from_secs(stay_active_secs(saved).into())
 }
 
 /// The options a newly added server starts with.
@@ -224,6 +270,8 @@ pub struct ServerDefaults {
     /// Desktop notifications. Off: they are opt-in.
     pub notify: bool,
     pub stay_active: bool,
+    pub stay_active_secs: u32,
+    pub stay_active_command: String,
     pub auto_reconnect: bool,
     pub whispers: Whispers,
 }
@@ -234,6 +282,8 @@ impl Default for ServerDefaults {
             alerts: Alerts::default(),
             notify: false,
             stay_active: false,
+            stay_active_secs: 0,
+            stay_active_command: stay_active_command(),
             auto_reconnect: true,
             whispers: Whispers::default(),
         }
@@ -247,6 +297,8 @@ impl ServerDefaults {
             address: address.to_string(),
             alerts: self.alerts.clone(),
             stay_active: self.stay_active,
+            stay_active_secs: self.stay_active_secs,
+            stay_active_command: self.stay_active_command.clone(),
             auto_reconnect: self.auto_reconnect,
             notify_default: self.notify,
             whisper_default: self.whispers.clone(),
@@ -499,7 +551,10 @@ mod tests {
                     highlight_name: false,
                     keywords: vec!["faux".into()],
                 },
+                ignored: vec!["Griefer".into()],
                 stay_active: true,
+                stay_active_secs: 45,
+                stay_active_command: "/ping".into(),
                 auto_reconnect: false,
                 whispers: BTreeMap::from([(
                     "offline:me".into(),
@@ -549,5 +604,15 @@ mod tests {
             ["faux", "Fox", "build team"]
         );
         assert!(parse_keywords(" , ").is_empty());
+    }
+
+    #[test]
+    fn a_server_saved_without_a_stay_active_command_gets_the_default() {
+        let old = r#"{"name":"A","address":"a","stay_active":true}"#;
+        let server: SavedServer = serde_json::from_str(old).unwrap();
+        let run = server
+            .stay_active_run()
+            .map(|(command, every)| (command, every.as_secs()));
+        assert_eq!(run, Some(("/list", 30)));
     }
 }

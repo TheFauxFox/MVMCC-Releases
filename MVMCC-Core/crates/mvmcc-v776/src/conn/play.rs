@@ -107,14 +107,6 @@ impl Conn {
             self.suggestions(body, events).await;
             return Ok(true);
         }
-        if self.is(id, State::Play, "minecraft:set_held_slot") {
-            if let Ok(slot) = Reader::new(body).varint() {
-                if (0..9).contains(&slot) {
-                    self.held_slot = slot as i16;
-                }
-            }
-            return Ok(true);
-        }
         if self.is(id, State::Play, "minecraft:entity_event") {
             let mut r = Reader::new(body);
             if let (Ok(entity), Ok(event)) = (r.i32(), r.u8()) {

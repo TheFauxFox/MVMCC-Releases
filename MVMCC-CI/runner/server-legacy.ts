@@ -3,8 +3,8 @@
 // 1.9 to 1.20.1 (`vanilla 1.12.2`). Three servers:
 //   chat  join, player list, chat, whispers, commands, completion, falling, death and
 //         respawn, kicks, and the login-elsewhere kick that must not be retried
-//   idle  player-idle-timeout=1 and a resource pack: the client with anti-AFK stays,
-//         the one without must be kicked (so the check can fail)
+//   idle  player-idle-timeout=1 and a resource pack: a client that runs a command now and
+//         then stays, one that does nothing must be kicked (so the check can fail)
 //   online  online mode against mock-services: encrypted join and chat; a client that
 //         isn't signed in, or signs in somewhere else, must not get in
 // Paper adds a fourth: Velocity (online) in front of two backends with legacy forwarding.
@@ -271,13 +271,18 @@ async function chatChecks(server: Server): Promise<void> {
 
 async function idleChecks(server: Server): Promise<void> {
   const capture = path.join(server.dir, "capture");
-  const busy = await server.client("Busy", "--anti-afk", "30", "--capture", capture);
-  check("anti-AFK client joins", await busy.wait(/status: play/), busy);
-  const idle = await server.client("Idle");
-  check("idle client is kicked (canary)", await idle.wait(/kicked: You have been idle/, 120_000), idle);
-  await sleep(30_000);
+  const busy = await server.client("Busy", "--capture", capture);
+  check("busy client joins", await busy.wait(/status: play/), busy);
+  const running = setInterval(() => busy.type("/list"), 20_000);
+  try {
+    const idle = await server.client("Idle");
+    check("idle client is kicked (canary)", await idle.wait(/kicked: You have been idle/, 120_000), idle);
+    await sleep(30_000);
+  } finally {
+    clearInterval(running);
+  }
   busy.type("active well past the timeout");
-  check("anti-AFK client survives", await server.wait(/<Busy> active well past the timeout/), busy);
+  check("a command keeps the client on", await server.wait(/<Busy> active well past the timeout/), busy);
   check("resource pack taken without a kick", !(await busy.wait(/kicked/, 500)), busy);
 }
 

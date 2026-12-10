@@ -105,10 +105,13 @@ fn with_players<'a>(
     if !app.players_open {
         return main.into();
     }
+    let ignored = tab
+        .and_then(|tab| app.server_index(&tab.address))
+        .map_or(&[][..], |i| &app.settings.servers[i].ignored);
     row![
         main,
         vrule(),
-        players::view(tab, &app.skins, app.settings.compact)
+        players::view(tab, ignored, &app.skins, app.settings.compact)
     ]
     .into()
 }

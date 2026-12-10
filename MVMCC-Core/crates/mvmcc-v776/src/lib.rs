@@ -61,7 +61,6 @@ impl Quirks {
 fn name_in(version: i32, name: &str) -> &str {
     match name {
         "minecraft:login_finished" if version < 768 => "minecraft:game_profile",
-        "minecraft:set_held_slot" if version < 768 => "minecraft:set_carried_item",
         _ => name,
     }
 }
@@ -129,11 +128,6 @@ mod tests {
                     State::Login,
                     Direction::Clientbound,
                     "minecraft:login_finished",
-                ),
-                (
-                    State::Play,
-                    Direction::Clientbound,
-                    "minecraft:set_held_slot",
                 ),
                 (State::Play, Direction::Clientbound, "minecraft:player_chat"),
                 (

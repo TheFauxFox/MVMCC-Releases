@@ -66,7 +66,6 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long to keep reading after the server closed the connection on a write.
 const DRAIN_AFTER_CLOSE: Duration = Duration::from_secs(2);
 const IDLE_LOG: Duration = Duration::from_secs(5);
-const MIN_ANTI_AFK: Duration = Duration::from_secs(5);
 
 /// The id of a packet in this protocol.
 pub fn packet_id(
@@ -112,9 +111,6 @@ struct Conn {
     players: TabList,
     motion: Motion,
     dead: bool,
-    held_slot: i16,
-    anti_afk: Option<Duration>,
-    last_activity: Instant,
     settings: ClientSettings,
     /// The latest completion request, and how many are unanswered. 1.8 replies carry
     /// no id, so only the reply that answers the last one is the latest's.
@@ -157,9 +153,6 @@ pub async fn run(join: Join, version: i32) -> Result<(), SessionError> {
         players: TabList::default(),
         motion: Motion::new(),
         dead: false,
-        held_slot: 0,
-        anti_afk: None,
-        last_activity: Instant::now(),
         settings: ClientSettings::default(),
         suggest: None,
         suggest_pending: 0,
@@ -367,13 +360,6 @@ impl Conn {
                     self.motion.game_mode = value as i32;
                 }
             }
-            "minecraft:set_held_slot" => {
-                if let Ok(slot) = Reader::new(body).u8() {
-                    if slot < 9 {
-                        self.held_slot = i16::from(slot);
-                    }
-                }
-            }
             "minecraft:set_health" => self.health(body).await,
             "minecraft:player_combat" => {
                 if let Some(message) = with_english(english(self.version), || packets::death(body))
@@ -576,7 +562,6 @@ impl Conn {
             .await;
             return Ok(());
         }
-        self.last_activity = Instant::now();
         let mut out = Writer::new();
         out.string(text);
         self.send("minecraft:chat", out.into_vec()).await
@@ -630,11 +615,6 @@ impl Conn {
                     self.send("minecraft:command_suggestion", body).await?;
                 }
             }
-            Some(Command::AntiAfk(every)) => {
-                self.anti_afk = every.map(|every| every.max(MIN_ANTI_AFK));
-                self.last_activity = Instant::now();
-                log::info!("anti-AFK {:?}", self.anti_afk);
-            }
             Some(Command::ClientSettings(settings)) => {
                 self.settings = settings;
                 // Before the join packet they go out when it arrives.
@@ -659,17 +639,6 @@ impl Conn {
         }
         if !self.play {
             return Ok(());
-        }
-        // Selecting the slot already selected resets the server's idle timer.
-        if let Some(every) = self.anti_afk {
-            if self.last_activity.elapsed() >= every {
-                let mut out = Writer::new();
-                out.i16(self.held_slot);
-                self.send("minecraft:set_carried_item", out.into_vec())
-                    .await?;
-                self.last_activity = Instant::now();
-                log::debug!("anti-AFK: selected hotbar slot {} again", self.held_slot);
-            }
         }
         match self.motion.tick(self.dead) {
             Some((name, body)) => self.send(name, body).await,
@@ -721,7 +690,6 @@ mod tests {
             (State::Play, "minecraft:chat"),
             (State::Play, "minecraft:client_command"),
             (State::Play, "minecraft:command_suggestion"),
-            (State::Play, "minecraft:set_carried_item"),
             (State::Play, "minecraft:move_player_status_only"),
             (State::Play, "minecraft:resource_pack"),
         ];

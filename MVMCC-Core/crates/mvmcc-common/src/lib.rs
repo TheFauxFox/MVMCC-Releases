@@ -284,9 +284,6 @@ pub enum Command {
     ChatSkippedIndex(String),
     /// Asks the server to respawn us. Only meaningful after `Event::Died`.
     Respawn,
-    /// Anti-AFK: show the server activity after this long without any; `None` turns
-    /// it off (the default). At least 5 s.
-    AntiAfk(Option<Duration>),
     /// Client options for the server: stored, and sent at once unless still logging in.
     ClientSettings(ClientSettings),
     Disconnect,
@@ -383,17 +380,6 @@ impl Handle {
     pub async fn respawn(&self) -> Result<(), SessionError> {
         self.tx
             .send(Command::Respawn)
-            .await
-            .map_err(|_| SessionError::Closed("connection closed".into()))
-    }
-
-    /// Turns anti-AFK on (`Some(interval)`) or off for this connection. When nothing
-    /// has counted as activity for `interval`, Core re-selects the current hotbar slot,
-    /// which resets a vanilla server's `player-idle-timeout` without visible change.
-    /// Plugins with their own AFK rules may want movement instead.
-    pub async fn set_anti_afk(&self, interval: Option<Duration>) -> Result<(), SessionError> {
-        self.tx
-            .send(Command::AntiAfk(interval))
             .await
             .map_err(|_| SessionError::Closed("connection closed".into()))
     }

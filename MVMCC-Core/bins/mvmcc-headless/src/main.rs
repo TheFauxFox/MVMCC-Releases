@@ -60,7 +60,6 @@ async fn main() {
     let mut config_path = None;
     let mut session_path = None;
     let mut services = None;
-    let mut anti_afk = None;
     let mut protocol = None;
     let mut capture_dir = None;
     let mut capture_full = false;
@@ -78,15 +77,9 @@ async fn main() {
             "--capture-full" => capture_full = true,
             // For a server behind a proxy, whose status ping can't say.
             "--protocol" => protocol = rest.next().and_then(|n| n.parse::<i32>().ok()),
-            "--anti-afk" => {
-                anti_afk = rest
-                    .next()
-                    .and_then(|secs| secs.parse::<u64>().ok())
-                    .map(std::time::Duration::from_secs)
-            }
             "--help" | "-h" => {
                 eprintln!(
-                    "mvmcc-headless --server 127.0.0.1:25565 --name Mvmcc [--log chat.jsonl] [--session session.json] [--anti-afk SECS] [--protocol 47|777] [--capture DIR [--capture-full]]"
+                    "mvmcc-headless --server 127.0.0.1:25565 --name Mvmcc [--log chat.jsonl] [--session session.json] [--protocol 47|777] [--capture DIR [--capture-full]]"
                 );
                 eprintln!("mvmcc-headless --config client.toml");
                 eprintln!("mvmcc-headless conformance scenario.json --out results.json [--fault swapped-packet-id]");
@@ -134,7 +127,6 @@ async fn main() {
             log_path.as_deref(),
             session_path.as_deref(),
             services.as_deref(),
-            anti_afk,
             protocol,
             &quit,
         )
@@ -193,7 +185,6 @@ async fn session(
     log_path: Option<&str>,
     session_path: Option<&str>,
     services: Option<&str>,
-    anti_afk: Option<std::time::Duration>,
     protocol: Option<i32>,
     quit: &Arc<AtomicBool>,
 ) -> Result<End, String> {
@@ -223,9 +214,6 @@ async fn session(
         }
     };
     eprintln!("connecting to {server} as {shown}");
-    if anti_afk.is_some() {
-        let _ = handle.set_anti_afk(anti_afk).await;
-    }
     let quit_flag = Arc::clone(quit);
     let input = tokio::spawn(async move {
         let mut lines = BufReader::new(tokio::io::stdin()).lines();

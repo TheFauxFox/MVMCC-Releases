@@ -5,7 +5,7 @@ use iced::widget::{button, column, container, row, scrollable, space, text, text
 use iced::{Center, Element, Fill, Right};
 
 use crate::app::{App, Message};
-use crate::store::{SavedServer, Whispers};
+use crate::store::{STAY_ACTIVE_DEFAULT_COMMAND, STAY_ACTIVE_SECS, SavedServer, Whispers};
 use crate::style::{self, BOLD, SEMIBOLD};
 use crate::theme;
 use crate::ui::settings::setting;
@@ -38,7 +38,16 @@ pub fn view<'a>(app: &'a App, server: &'a SavedServer) -> Element<'a, Message> {
         hrule(),
         keywords_row(&app.keywords_draft, Message::Keywords),
         hrule(),
-        stay_active_row(server.stay_active, Message::StayActive),
+        ignored_row(&app.ignored_draft),
+        hrule(),
+        stay_active_rows(
+            server.stay_active,
+            &app.stay_every_draft,
+            &server.stay_active_command,
+            Message::StayActive,
+            Message::StayActiveEvery,
+            Message::StayActiveCommand,
+        ),
         hrule(),
         reconnect_row(server.auto_reconnect, Message::AutoReconnect),
         hrule()
@@ -162,6 +171,21 @@ pub(super) fn keywords_row<'a>(
     )
 }
 
+fn ignored_row<'a>(draft: &str) -> Element<'a, Message> {
+    setting(
+        "Ignored players",
+        "Their chat and whispers are not shown, though the chat log keeps them. Separate \
+         names with commas, or right-click a name in the player list.",
+        text_input("e.g. Steve, Alex", draft)
+            .on_input(Message::Ignored)
+            .padding([7, 10])
+            .size(13)
+            .style(style::field)
+            .into(),
+        None,
+    )
+}
+
 pub(super) fn notify_row<'a>(
     title: String,
     on: bool,
@@ -183,18 +207,85 @@ pub(super) fn notify_row<'a>(
     )
 }
 
-pub(super) fn stay_active_row<'a>(
+/// The anti-AFK switch, and while it is on, what it does and how often.
+pub(super) fn stay_active_rows<'a>(
     on: bool,
-    message: impl Fn(bool) -> Message + 'a,
+    every_draft: &str,
+    command: &str,
+    toggled: impl Fn(bool) -> Message + 'a,
+    every: impl Fn(String) -> Message + 'a,
+    typed: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
-    setting(
+    let mut rows = column![setting(
         "Stay active",
-        "Keep the server from kicking you for being idle. MVMCC shows a little activity every \
-         30 seconds when you haven't chatted. Some servers' AFK plugins look for movement and \
-         may still mark you away.",
-        toggle(on, message),
+        "Try to keep the server from kicking you for being idle: after a quiet spell, MVMCC \
+         runs the command below. That is all it does. Some servers forbid anti-AFK, and \
+         some AFK plugins look for movement, so check the rules first.",
+        toggle(on, toggled),
         None,
-    )
+    )];
+    if !on {
+        return rows.into();
+    }
+    let seconds = every_draft
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|secs| STAY_ACTIVE_SECS.contains(secs));
+    let mut interval = row![
+        text("Every").size(13).width(80),
+        text_input("30", every_draft)
+            .on_input(every)
+            .padding([7, 10])
+            .size(13)
+            .width(80)
+            .style(style::field),
+        text("seconds of quiet").size(13),
+    ]
+    .spacing(10)
+    .align_y(Center);
+    if seconds.is_none() {
+        interval = interval.push(warning("From 5 to 3600."));
+    }
+    let typed_command = command.trim();
+    let mut run = row![
+        text("Command").size(13).width(80),
+        text_input(STAY_ACTIVE_DEFAULT_COMMAND, command)
+            .on_input(typed)
+            .padding([7, 10])
+            .size(13)
+            .width(360)
+            .style(style::field),
+    ]
+    .spacing(10)
+    .align_y(Center);
+    if typed_command.len() < 2 || !typed_command.starts_with('/') {
+        run = run.push(warning(
+            "A command starts with /. Nothing is sent until then.",
+        ));
+    }
+    rows = rows
+        .push(container(interval).padding([4, 16]))
+        .push(container(run).padding([4, 16]))
+        .push(
+            container(
+                text(
+                    "A command is sent as if you typed it, and its replies show in the chat. \
+                     Pick a harmless one the server counts as activity.",
+                )
+                .size(12)
+                .color(style::colours().faint),
+            )
+            .padding([6, 16]),
+        );
+    rows.into()
+}
+
+fn warning<'a>(message: &'a str) -> Element<'a, Message> {
+    text(message)
+        .size(12)
+        .color(style::colours().warning)
+        .into()
 }
 
 pub(super) fn reconnect_row<'a>(

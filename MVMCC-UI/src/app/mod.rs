@@ -44,6 +44,8 @@ pub use tabs::open_url;
 const MAX_SKIN_REQUESTS: usize = 150;
 /// One desktop notification per tab per this long; a burst of mentions shows the first.
 const NOTIFY_GAP: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a copied chat line stays marked.
+const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(700);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -68,6 +70,9 @@ pub enum DefaultChange {
     Keywords(String),
     Notify(bool),
     StayActive(bool),
+    /// The seconds box.
+    StayActiveEvery(String),
+    StayActiveCommand(String),
     AutoReconnect(bool),
     WhisperThreads(bool),
     WhisperIncoming(String),
@@ -153,6 +158,8 @@ pub struct App {
     pub skins: HashMap<String, image::Handle>,
     skins_asked: HashSet<String>,
     pub menu_open: bool,
+    /// The chat line just copied, marked for a moment.
+    pub copied: Option<(TabId, u64)>,
     pub players_open: bool,
     pub language: LanguageStatus,
     /// What the font box shows.
@@ -173,6 +180,11 @@ pub struct App {
     pub languages_open: bool,
     /// The keywords box on the server options page, as typed.
     pub keywords_draft: String,
+    /// The ignored players box on the same page.
+    pub ignored_draft: String,
+    /// The stay-active seconds boxes: the options page's and the server defaults'.
+    pub stay_every_draft: String,
+    pub default_stay_every_draft: String,
     /// The tab colour picker, while it is open on the options page.
     pub picker: Option<Picker>,
     pub settings_tab: SettingsTab,
@@ -188,6 +200,21 @@ pub struct App {
     /// A newer version, downloaded and checked, waiting for a restart.
     pub update: Option<update::Ready>,
     pub update_error: Option<String>,
+}
+
+/// Keyboard shortcuts that work anywhere in the main window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    /// Ctrl+Tab and Ctrl+Shift+Tab.
+    NextTab,
+    PreviousTab,
+    /// Ctrl+1 to Ctrl+9: the tab at this index.
+    Tab(usize),
+    /// Ctrl+W.
+    CloseTab,
+    /// Ctrl+F.
+    Find,
+    Escape,
 }
 
 /// Keys the chat box acts on (iced's text input ignores them).
@@ -220,6 +247,8 @@ pub enum Message {
     Reconnect(TabId),
     /// Stop the tab reconnecting by itself.
     CancelRetry(TabId),
+    /// The stay-active timer: tabs quiet for long enough run their command.
+    StayActiveTick(std::time::Instant),
     /// The reconnect timer: tabs whose time has come reconnect.
     RetryTick(std::time::Instant),
     TogglePlayers,
@@ -231,6 +260,16 @@ pub enum Message {
     Respawn(TabId),
     /// A clickable span in a chat line was clicked.
     ChatClick(TabId, Click),
+    /// A chat line was right-clicked.
+    CopyLine(TabId, u64),
+    /// The mark on a copied line has been up long enough.
+    CopyDone(TabId, u64),
+    /// A name in the player list was right-clicked: ignore them, or stop.
+    ToggleIgnore(TabId, String),
+    Shortcut(Shortcut),
+    /// The find box of a tab.
+    Find(TabId, String),
+    CloseFind(TabId),
     /// Up, Down or Tab in the chat box of the open tab.
     ChatKey(ChatKey),
     // server list
@@ -293,9 +332,14 @@ pub enum Message {
     ShowServerOptions(usize),
     HighlightName(bool),
     Keywords(String),
+    /// The ignored players box.
+    Ignored(String),
     Notify(bool),
-    /// Anti-AFK for the server whose options page is open.
+    /// Stay active, for the server whose options page is open.
     StayActive(bool),
+    /// Its seconds box and command box.
+    StayActiveEvery(String),
+    StayActiveCommand(String),
     AutoReconnect(bool),
     WhisperThreads(bool),
     WhisperIncoming(String),
@@ -345,6 +389,7 @@ impl App {
             skins: HashMap::new(),
             skins_asked: HashSet::new(),
             menu_open: false,
+            copied: None,
             players_open: true,
             language: LanguageStatus::Ready,
             font_draft: String::new(),
@@ -358,6 +403,9 @@ impl App {
             theme_error: None,
             languages_open: false,
             keywords_draft: String::new(),
+            ignored_draft: String::new(),
+            stay_every_draft: String::new(),
+            default_stay_every_draft: String::new(),
             picker: None,
             settings_tab: SettingsTab::General,
             default_keywords_draft: String::new(),
@@ -418,8 +466,14 @@ impl App {
             Subscription::run(core_events),
             Subscription::run(notify::clicks),
             iced::event::listen_with(chat_key),
+            iced::event::listen_with(shortcut_key),
             iced::event::listen_with(window_focus),
             iced::event::listen_raw(first_frame),
+            if self.tabs.iter().any(|tab| self.stay_command(tab).is_some()) {
+                iced::time::every(Duration::from_secs(1)).map(Message::StayActiveTick)
+            } else {
+                Subscription::none()
+            },
             if self.tabs.iter().any(|tab| tab.retry_at.is_some()) {
                 iced::time::every(Duration::from_secs(1)).map(Message::RetryTick)
             } else {
@@ -586,6 +640,7 @@ impl App {
             | Message::Reconnect(..)
             | Message::CancelRetry(..)
             | Message::RetryTick(..)
+            | Message::StayActiveTick(..)
             | Message::TogglePlayers
             | Message::LogScrolled(..)
             | Message::Draft(..)
@@ -594,6 +649,12 @@ impl App {
             | Message::ChatClick(..)
             | Message::Respawn(..)
             | Message::ShowThread(..)
+            | Message::CopyLine(..)
+            | Message::CopyDone(..)
+            | Message::ToggleIgnore(..)
+            | Message::Shortcut(..)
+            | Message::Find(..)
+            | Message::CloseFind(..)
             | Message::WindowFocused(..)
             | Message::NotificationClicked(..)) => {
                 return self.update_tabs(message);
@@ -625,11 +686,14 @@ impl App {
             | Message::ShowServerOptions(..)
             | Message::HighlightName(..)
             | Message::Keywords(..)
+            | Message::Ignored(..)
             | Message::WhisperThreads(..)
             | Message::WhisperIncoming(..)
             | Message::WhisperOutgoing(..)
             | Message::AutoReconnect(..)
             | Message::StayActive(..)
+            | Message::StayActiveEvery(..)
+            | Message::StayActiveCommand(..)
             | Message::Notify(..)) => {
                 return self.update_options(message);
             }
@@ -654,6 +718,8 @@ impl App {
 
 /// The chat box, so a suggested command can focus it.
 pub const CHAT_INPUT: &str = "chat-input";
+/// The find box above the chat log.
+pub const FIND_INPUT: &str = "find-input";
 
 fn chat_key(
     event: iced::Event,
@@ -676,6 +742,45 @@ fn chat_key(
         _ => return None,
     };
     Some(Message::ChatKey(key))
+}
+
+fn shortcut_key(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _window: iced::window::Id,
+) -> Option<Message> {
+    use iced::keyboard::{self, Key, key::Named};
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        physical_key,
+        modifiers,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    if key == Key::Named(Named::Escape) {
+        return Some(Message::Shortcut(Shortcut::Escape));
+    }
+    // AltGr reads as Ctrl+Alt on Windows: that is typing, not a shortcut.
+    if !modifiers.control() || modifiers.alt() || modifiers.logo() {
+        return None;
+    }
+    let shortcut = if key == Key::Named(Named::Tab) {
+        if modifiers.shift() {
+            Shortcut::PreviousTab
+        } else {
+            Shortcut::NextTab
+        }
+    } else {
+        match key.to_latin(physical_key)? {
+            'f' => Shortcut::Find,
+            'w' => Shortcut::CloseTab,
+            digit @ '1'..='9' => Shortcut::Tab(digit as usize - '1' as usize),
+            _ => return None,
+        }
+    };
+    Some(Message::Shortcut(shortcut))
 }
 
 fn window_focus(

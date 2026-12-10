@@ -62,8 +62,6 @@ impl Conn {
                 profile.index += 1;
             }
         }
-        // The server counts chat and commands as activity (anti-AFK can wait).
-        self.last_activity = std::time::Instant::now();
         if let Some(command) = text.strip_prefix('/') {
             let body = match self.sign_command(command, kind)? {
                 Some(body) => body,

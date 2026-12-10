@@ -51,7 +51,6 @@ impl Quirks {
 fn name_in(name: &str) -> &str {
     match name {
         "minecraft:login_finished" => "minecraft:game_profile",
-        "minecraft:set_held_slot" => "minecraft:set_carried_item",
         _ => name,
     }
 }
@@ -119,11 +118,6 @@ mod tests {
                     State::Login,
                     Direction::Clientbound,
                     "minecraft:login_finished",
-                ),
-                (
-                    State::Play,
-                    Direction::Clientbound,
-                    "minecraft:set_held_slot",
                 ),
                 (State::Play, Direction::Clientbound, "minecraft:player_chat"),
                 (

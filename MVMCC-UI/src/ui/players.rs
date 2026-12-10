@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, column, container, image, row, scrollable, text};
+use iced::widget::{Column, column, container, image, mouse_area, row, scrollable, text};
 use iced::{Center, Element, Fill, Font, Padding};
 
 use crate::app::Message;
@@ -16,6 +16,7 @@ const PLAYERS_WIDTH: f32 = 210.0;
 
 pub fn view<'a>(
     tab: Option<&'a Tab>,
+    ignored: &'a [String],
     skins: &HashMap<String, image::Handle>,
     compact: bool,
 ) -> Element<'a, Message> {
@@ -35,7 +36,14 @@ pub fn view<'a>(
         .into(),
         Some(tab) => scrollable(
             Column::with_children(tab.players.iter().map(|player| {
-                let label: Element<_> = if player.spans.is_empty() {
+                let hidden = ignored.iter().any(|i| i.eq_ignore_ascii_case(&player.name));
+                let label: Element<_> = if hidden {
+                    text(format!("{} (ignored)", player.name))
+                        .size(13)
+                        .color(style::colours().faint)
+                        .wrapping(Wrapping::None)
+                        .into()
+                } else if player.spans.is_empty() {
                     text(player.name.as_str())
                         .size(13)
                         .wrapping(Wrapping::None)
@@ -49,10 +57,13 @@ pub fn view<'a>(
                         Wrapping::None,
                     )
                 };
-                row![head(skins, &player.id, &player.name, head_size), label]
-                    .spacing(8)
-                    .align_y(Center)
-                    .into()
+                mouse_area(
+                    row![head(skins, &player.id, &player.name, head_size), label]
+                        .spacing(8)
+                        .align_y(Center),
+                )
+                .on_right_press(Message::ToggleIgnore(tab.id, player.name.clone()))
+                .into()
             }))
             .spacing(gap)
             .padding(Padding {

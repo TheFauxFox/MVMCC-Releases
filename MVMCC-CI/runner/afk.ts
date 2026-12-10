@@ -1,8 +1,8 @@
-// Anti-AFK against vanilla's idle kick (player-idle-timeout=1, the shortest).
-// Two clients join at once and stay silent past the timeout:
-//   Mvmcc  turns anti-AFK on: it must still be there, and chat afterwards.
-//   Idler  leaves it off: the server must kick it for idling. Without this half the
-//          test couldn't fail: it proves the server would have kicked an idle client.
+// The app's stay-active command against vanilla's idle kick (player-idle-timeout=1, the
+// shortest). Two clients join at once and say nothing past the timeout:
+//   Mvmcc  only runs a command now and then: it must still be there, and chat afterwards.
+//   Idler  does nothing: the server must kick it for idling. Without this half the test
+//          couldn't fail: it proves the server would have kicked an idle client.
 import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -40,8 +40,7 @@ function scenarios(server: string) {
       name: "Mvmcc",
       steps: [
         { expect: "status", equals: "play", timeout_ms: 30_000 },
-        { anti_afk_ms: 20_000 },
-        { wait_ms: SILENCE_MS },
+        ...Array.from({ length: SILENCE_MS / 20_000 }, () => [{ wait_ms: 20_000 }, { send: "/list" }]).flat(),
         { send: "still here" },
         { expect: "chat", contains: "still here", timeout_ms: 15_000 },
       ],
@@ -122,8 +121,8 @@ async function main(): Promise<void> {
     idle_timeout_minutes: 1,
     silence_ms: SILENCE_MS,
     idler_kicked: idlerKicked,
-    anti_afk_kept: mvmccKept,
-    anti_afk_chat: mvmccChat,
+    command_kept: mvmccKept,
+    command_chat: mvmccChat,
     steps: results,
     client_log: clientLog.slice(-3000),
     server_log_tail: log.split(/\r?\n/).slice(-25),
@@ -131,7 +130,7 @@ async function main(): Promise<void> {
   const outDir = path.join(root, "results", String(VANILLA.protocol), "afk");
   await mkdir(outDir, { recursive: true });
   await writeFile(path.join(outDir, "results.json"), `${JSON.stringify(out, null, 2)}\n`);
-  console.log(`afk pass=${pass} idler_kicked=${idlerKicked} anti_afk_kept=${mvmccKept} chat=${mvmccChat}`);
+  console.log(`afk pass=${pass} idler_kicked=${idlerKicked} command_kept=${mvmccKept} chat=${mvmccChat}`);
   if (!pass) {
     console.log(JSON.stringify(out, null, 2));
     process.exitCode = 1;
