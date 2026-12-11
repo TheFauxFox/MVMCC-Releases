@@ -28,3 +28,4 @@ mvmcc-v777 = { path = "../mvmcc-v777" }
 mvmcc-v778 = { path = "../mvmcc-v778" }
 serde_json = "1"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio", "system-config"] }

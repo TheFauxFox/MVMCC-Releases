@@ -5,7 +5,7 @@ use mvmcc_proto::{encode_frame, frame_wire_len, Compression, Reader, Writer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::{packet_id, split_host, SessionError, PROTOCOL};
+use crate::{address::resolve, packet_id, SessionError, PROTOCOL};
 
 pub struct StatusQuery {
     pub json: String,
@@ -16,12 +16,18 @@ pub struct StatusQuery {
 }
 
 /// Server-list status ping. A separate connection from login: handshake intent 1, status request, ping.
+/// The address is resolved as for a join (SRV record on the default port).
 pub async fn query_status(server: &str) -> Result<StatusQuery, SessionError> {
-    let (host, port) = split_host(server)?;
-    let mut stream = crate::dial(server).await?;
+    let (host, port) = resolve(server).await?;
+    query_resolved(&host, port).await
+}
+
+/// The status ping at an address already resolved.
+pub(crate) async fn query_resolved(host: &str, port: u16) -> Result<StatusQuery, SessionError> {
+    let mut stream = crate::dial(&format!("{host}:{port}")).await?;
     let mut hello = Writer::new();
     hello.varint(PROTOCOL);
-    hello.string(&host);
+    hello.string(host);
     hello.i16(port as i16);
     hello.varint(1);
     let id = packet_id(

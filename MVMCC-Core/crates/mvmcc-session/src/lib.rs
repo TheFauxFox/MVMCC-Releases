@@ -1,6 +1,7 @@
 //! The front door: connects to a server and hands the session to the crate that speaks
 //! its protocol. Frontends use the names here; the protocol crates stay out of sight.
 
+mod address;
 mod query;
 mod reconnect;
 mod status;
@@ -8,6 +9,7 @@ mod version;
 
 use std::time::Duration;
 
+use address::resolve;
 use mvmcc_auth::SavedSession;
 use mvmcc_common::{dial, split_host, Join};
 use mvmcc_v778::packet_id;
@@ -121,7 +123,8 @@ async fn connect(
             "offline name must be 3 to 16 characters".into(),
         ));
     }
-    let (host, port) = split_host(server)?;
+    let (host, port) = resolve(server).await?;
+    let target = format!("{host}:{port}");
     let protocol = match chosen {
         Some(protocol) if mvmcc_data::protocol(protocol).is_some() => Some(protocol),
         Some(protocol) => {
@@ -129,9 +132,9 @@ async fn connect(
                 "protocol {protocol} isn't supported"
             )))
         }
-        None => precheck_version(server).await?,
+        None => precheck_version(&host, port).await?,
     };
-    let stream = dial(server).await?;
+    let stream = dial(&target).await?;
     let (tx, rx_cmd) = mpsc::channel(32);
     let (tx_ev, rx_ev) = mpsc::channel(64);
     let name = name.to_string();
@@ -179,18 +182,21 @@ async fn connect(
 /// The protocol the server's status reports, refusing before login when it is one we
 /// can't speak. A failed or slow status ping, or a status without a version, lets the
 /// join go ahead (`None`): the server then decides.
-async fn precheck_version(server: &str) -> Result<Option<i32>, SessionError> {
-    let status = match tokio::time::timeout(VERSION_CHECK_TIMEOUT, query_status(server)).await {
-        Ok(Ok(status)) => status,
-        Ok(Err(err)) => {
-            log::info!("version check skipped for {server}: status ping failed ({err})");
-            return Ok(None);
-        }
-        Err(_) => {
-            log::info!("version check skipped for {server}: status ping timed out");
-            return Ok(None);
-        }
-    };
+async fn precheck_version(host: &str, port: u16) -> Result<Option<i32>, SessionError> {
+    let server = format!("{host}:{port}");
+    let status =
+        match tokio::time::timeout(VERSION_CHECK_TIMEOUT, status::query_resolved(host, port)).await
+        {
+            Ok(Ok(status)) => status,
+            Ok(Err(err)) => {
+                log::info!("version check skipped for {server}: status ping failed ({err})");
+                return Ok(None);
+            }
+            Err(_) => {
+                log::info!("version check skipped for {server}: status ping timed out");
+                return Ok(None);
+            }
+        };
     let Some(version) = server_version(&status.json) else {
         log::info!("version check skipped for {server}: status has no version");
         return Ok(None);
