@@ -46,8 +46,8 @@ pub(crate) fn apply_player_info(
     let mut reader = Reader::new(body);
     let actions = reader.u8()? as u32;
     let count = reader.varint()?;
-    if !(0..=1024).contains(&count) {
-        return Err(ProtoError::NegativeLength);
+    if !(0..=65_536).contains(&count) {
+        return Err(ProtoError::OutOfRange);
     }
     for _ in 0..count {
         let id = reader.uuid()?;
@@ -66,7 +66,7 @@ pub(crate) fn apply_player_info(
             };
             let properties = reader.varint()?;
             if !(0..=64).contains(&properties) {
-                return Err(ProtoError::NegativeLength);
+                return Err(ProtoError::OutOfRange);
             }
             for _ in 0..properties {
                 let _name = reader.string(64)?;
@@ -95,7 +95,11 @@ pub(crate) fn apply_player_info(
             let display_spans = read_component_spans(&mut reader)?;
             let display = spans_to_plain(&display_spans);
             if !display.is_empty() {
-                entry.name = display;
+                // The name stays the account's: whispers, completion and the ignore
+                // list go by it. Only an entry without one is named by what it shows.
+                if entry.name.is_empty() {
+                    entry.name = display;
+                }
                 entry.spans = display_spans;
             }
         }
@@ -115,12 +119,48 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_display_name_is_shown_but_does_not_rename_the_player() {
+        let mut players = HashMap::new();
+        let mut w = Writer::new();
+        w.u8(1 | 32);
+        w.varint(1);
+        w.uuid(&[1; 16]);
+        w.string("Faux");
+        w.varint(0);
+        w.bool(true);
+        w.u8(8); // a string tag as the display name
+        w.i16(13);
+        w.bytes(b"Member | Faux");
+        apply_player_info(&mut players, &w.into_vec()).unwrap();
+        let player = &players[&[1; 16]];
+        assert_eq!(player.name, "Faux");
+        assert_eq!(spans_to_plain(&player.spans), "Member | Faux");
+    }
+
     fn tab_player(name: &str) -> TabPlayer {
         TabPlayer {
             name: name.into(),
             spans: Vec::new(),
             listed: true,
         }
+    }
+
+    #[test]
+    fn a_big_players_list_is_applied_not_dropped() {
+        // More than one packet's worth on a large network: nothing may be refused.
+        let mut w = Writer::new();
+        w.u8(16); // update_latency
+        w.varint(5000);
+        for i in 0..5000u16 {
+            let mut id = [0u8; 16];
+            id[..2].copy_from_slice(&i.to_be_bytes());
+            w.uuid(&id);
+            w.varint(30);
+        }
+        let mut players = HashMap::new();
+        assert!(apply_player_info(&mut players, &w.into_vec()).is_ok());
+        assert_eq!(players.len(), 5000);
     }
 
     #[test]

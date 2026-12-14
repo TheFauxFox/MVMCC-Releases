@@ -357,9 +357,90 @@ async fn serve(version: i32, listener: TcpListener) -> Vec<String> {
     s.pings().await;
     s.resource_pack().await;
 
+    // A sidebar with a fixed number text and a hidden one, and a boss bar.
+    s.send(
+        "minecraft:set_objective",
+        &body(|w| {
+            w.string("side");
+            w.u8(0);
+            w.bytes(&nbt_text("Stats"));
+            w.varint(0);
+            w.bool(false);
+        }),
+    )
+    .await;
+    s.send(
+        "minecraft:set_display_objective",
+        &body(|w| {
+            w.varint(1);
+            w.string("side");
+        }),
+    )
+    .await;
+    s.send(
+        "minecraft:set_score",
+        &body(|w| {
+            w.string("Steve");
+            w.string("side");
+            w.varint(3);
+            w.bool(true);
+            w.bytes(&nbt_text("Steve!"));
+            w.bool(true);
+            w.varint(2);
+            w.bytes(&nbt_text("three"));
+        }),
+    )
+    .await;
+    s.send(
+        "minecraft:set_score",
+        &body(|w| {
+            w.string("Alex");
+            w.string("side");
+            w.varint(5);
+            w.bool(false);
+            w.bool(true);
+            w.varint(0);
+        }),
+    )
+    .await;
+    let bar = [7; 16];
+    s.send(
+        "minecraft:boss_event",
+        &body(|w| {
+            w.uuid(&bar);
+            w.varint(0);
+            w.bytes(&nbt_text("Dragon"));
+            w.f32(1.0);
+            w.varint(2);
+            w.varint(3);
+            w.u8(0);
+        }),
+    )
+    .await;
+    s.send(
+        "minecraft:boss_event",
+        &body(|w| {
+            w.uuid(&bar);
+            w.varint(2);
+            w.f32(0.25);
+        }),
+    )
+    .await;
+    s.send(
+        "minecraft:reset_score",
+        &body(|w| {
+            w.string("Alex");
+            w.bool(true);
+            w.string("side");
+        }),
+    )
+    .await;
     let mut system = nbt_text("\u{a7}cSystem line");
     system.push(0);
     s.send("minecraft:system_chat", &system).await;
+    let mut above = nbt_text("above the hotbar by flag");
+    above.push(1);
+    s.send("minecraft:system_chat", &above).await;
     for name in [
         "minecraft:set_title_text",
         "minecraft:set_subtitle_text",

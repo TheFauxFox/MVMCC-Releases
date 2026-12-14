@@ -56,6 +56,9 @@
   },
   "play": {
     "clientbound": {
+      "minecraft:boss_event": {
+        "protocol_id": 10
+      },
       "minecraft:command_suggestions": {
         "protocol_id": 13
       },
@@ -116,8 +119,20 @@
       "minecraft:set_held_slot": {
         "protocol_id": 73
       },
+      "minecraft:set_display_objective": {
+        "protocol_id": 77
+      },
       "minecraft:set_health": {
         "protocol_id": 83
+      },
+      "minecraft:set_objective": {
+        "protocol_id": 84
+      },
+      "minecraft:set_player_team": {
+        "protocol_id": 86
+      },
+      "minecraft:set_score": {
+        "protocol_id": 87
       },
       "minecraft:set_subtitle_text": {
         "protocol_id": 89

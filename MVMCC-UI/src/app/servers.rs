@@ -27,6 +27,7 @@ impl App {
                 self.form = Some(ServerForm {
                     name: String::new(),
                     address: String::new(),
+                    group: String::new(),
                     edit: None,
                 });
             }
@@ -35,6 +36,7 @@ impl App {
                     self.form = Some(ServerForm {
                         name: server.name.clone(),
                         address: server.address.clone(),
+                        group: server.group.clone(),
                         edit: Some(index),
                     });
                 }
@@ -42,6 +44,39 @@ impl App {
             Message::FormName(value) => {
                 if let Some(form) = &mut self.form {
                     form.name = value;
+                }
+            }
+            Message::FormGroup(value) => {
+                if let Some(form) = &mut self.form {
+                    form.group = value;
+                }
+            }
+            Message::MoveServer(index, up) => {
+                let len = self.settings.servers.len();
+                let other = if up {
+                    index.checked_sub(1)
+                } else {
+                    Some(index + 1)
+                };
+                if let Some(other) = other.filter(|o| index < len && *o < len) {
+                    self.settings.servers.swap(index, other);
+                    self.save_settings();
+                    let follow = |i: &mut usize| {
+                        if *i == index {
+                            *i = other;
+                        } else if *i == other {
+                            *i = index;
+                        }
+                    };
+                    if let Some(i) = &mut self.selected {
+                        follow(i);
+                    }
+                    if let View::ServerOptions(i) = &mut self.view {
+                        follow(i);
+                    }
+                    if let Some(i) = self.form.as_mut().and_then(|f| f.edit.as_mut()) {
+                        follow(i);
+                    }
                 }
             }
             Message::FormAddress(value) => {
@@ -77,6 +112,7 @@ impl App {
                         let server = &mut self.settings.servers[index];
                         server.name = name;
                         server.address = address;
+                        server.group = form.group.trim().to_string();
                         self.save_settings();
                         self.selected = Some(index);
                         if old_key != new_key {
@@ -88,6 +124,8 @@ impl App {
                         }
                     } else {
                         let index = self.remember_server(&name, &address);
+                        self.settings.servers[index].group = form.group.trim().to_string();
+                        self.save_settings();
                         self.selected = Some(index);
                     }
                 }
@@ -174,6 +212,42 @@ impl App {
         let id = self.add_tab(server.name, server.address, who);
         self.view = View::Tab(id);
         self.connect_tab(id);
+        self.remember_open_tabs();
+    }
+
+    /// Notes which tabs are open, to bring them back at the next start.
+    pub(super) fn remember_open_tabs(&mut self) {
+        let open: Vec<(String, String)> = self
+            .tabs
+            .iter()
+            .filter(|tab| matches!(tab.who, Who::Account(_)))
+            .map(|tab| (tab.address.clone(), tab.who.key()))
+            .collect();
+        if open != self.settings.open_tabs {
+            self.settings.open_tabs = open;
+            self.save_settings();
+        }
+    }
+
+    /// Opens last session's tabs, for accounts still signed in on this computer.
+    pub(super) fn reopen_tabs(&mut self) {
+        if self.settings.no_reopen || self.screen != Screen::Main {
+            return;
+        }
+        for (address, account) in self.settings.open_tabs.clone() {
+            let Some(account) = self.accounts.iter().find(|a| a.id == account).cloned() else {
+                continue;
+            };
+            let key = store::server_key(&address);
+            let title = self
+                .settings
+                .servers
+                .iter()
+                .find(|s| store::server_key(&s.address) == key)
+                .map_or_else(|| address.clone(), |s| s.name.clone());
+            let id = self.add_tab(title, address, Who::Account(account));
+            self.connect_tab(id);
+        }
     }
 
     /// Opens an offline tab (not connected) and returns its id.
@@ -194,6 +268,9 @@ impl App {
             joined_once: false,
             dead: None,
             vitals: None,
+            overlay: None,
+            bars: Vec::new(),
+            sidebar: None,
             history: History::default(),
             find: None,
             completion: None,
@@ -201,6 +278,11 @@ impl App {
             mentioned: false,
             ended: None,
             notified_at: None,
+            muted: false,
+            divider: None,
+            divider_armed: true,
+            sent_at: Default::default(),
+            outbox: Default::default(),
             retry_at: None,
             retries: 0,
             joined_at: None,

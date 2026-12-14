@@ -363,6 +363,21 @@ pub fn legible(colour: Color) -> Color {
         .unwrap_or(theme.text)
 }
 
+/// The colour of a boss bar, as the server names it. Servers choose these, as they do
+/// text colours, so they don't follow the theme.
+pub fn boss_colour(colour: mvmcc_core::BossColor) -> Color {
+    use mvmcc_core::BossColor::*;
+    match colour {
+        Pink => color!(0xe0529c),
+        Blue => color!(0x4a8be0),
+        Red => color!(0xd8423a),
+        Green => color!(0x48b848),
+        Yellow => color!(0xe6c93c),
+        Purple => color!(0x8e57d6),
+        White => color!(0xeeeeee),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

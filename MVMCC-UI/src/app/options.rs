@@ -1,5 +1,6 @@
 //! Settings and the per-server options page.
 
+use super::tabs::open_url;
 use super::*;
 
 impl App {
@@ -94,12 +95,120 @@ impl App {
                 }
             }
             Message::DismissUpdate => self.update = None,
+            Message::DismissSettingsNote => self.settings_note = None,
+            Message::ConfirmLink(open) => {
+                if let Some(url) = self.link_confirm.take()
+                    && open
+                {
+                    open_url(&url);
+                }
+            }
             Message::CheckUpdates(on) => {
                 self.settings.no_updates = !on;
                 self.save_settings();
             }
             Message::Compact(on) => {
                 self.settings.compact = on;
+                self.save_settings();
+            }
+            Message::Clock12h(on) => {
+                self.settings.clock_12h = on;
+                self.save_settings();
+            }
+            Message::ImportServers => {
+                let path = crate::import::servers_dat();
+                let found = std::fs::read(&path)
+                    .map_err(|err| format!("{}: {err}", path.display()))
+                    .and_then(|bytes| crate::import::parse_servers_dat(&bytes));
+                self.settings_note = Some(match found {
+                    Ok(entries) => {
+                        let before = self.settings.servers.len();
+                        for (name, address) in &entries {
+                            self.remember_server(name, address);
+                        }
+                        format!(
+                            "Added {} of {} servers from the Minecraft launcher.",
+                            self.settings.servers.len() - before,
+                            entries.len()
+                        )
+                    }
+                    Err(err) => format!("Servers could not be imported ({err})."),
+                });
+            }
+            Message::StartWithWindows(on) => match crate::autostart::set(on) {
+                Ok(()) => {
+                    self.settings.start_with_windows = on;
+                    self.save_settings();
+                }
+                Err(err) => {
+                    self.settings_note =
+                        Some(format!("Could not change start with Windows ({err})."));
+                }
+            },
+            Message::TrayIcon(on) => match crate::tray::set(on) {
+                Ok(()) => {
+                    self.settings.tray_icon = on;
+                    self.save_settings();
+                }
+                Err(err) => {
+                    self.settings_note = Some(format!("Could not change the tray icon ({err})."));
+                }
+            },
+            Message::Tray(crate::tray::Action::Open) => return super::tabs::raise_window(),
+            Message::Tray(crate::tray::Action::Quit) => return iced::exit(),
+            Message::CloseRequested => {
+                if !self.settings.tray_icon || !crate::tray::active() {
+                    return iced::exit();
+                }
+                return iced::window::latest()
+                    .and_then(|window| iced::window::set_mode(window, iced::window::Mode::Hidden));
+            }
+            Message::Reopen(on) => {
+                self.settings.no_reopen = !on;
+                self.save_settings();
+            }
+            Message::ExportSettings => {
+                let path = store::export_path();
+                self.settings_note = Some(match store::export_settings(&self.settings, &path) {
+                    Ok(()) => format!("Settings saved to {}.", path.display()),
+                    Err(err) => format!("Settings could not be exported ({err})."),
+                });
+            }
+            Message::ImportSettings => {
+                let path = store::export_path();
+                match store::import_settings(&path, &self.settings) {
+                    Ok(settings) => {
+                        self.settings = settings;
+                        self.save_settings();
+                        self.apply_log_settings();
+                        self.selected = None;
+                        self.refresh_all();
+                        self.settings_note =
+                            Some(format!("Settings imported from {}.", path.display()));
+                    }
+                    Err(err) => {
+                        self.settings_note =
+                            Some(format!("Settings could not be imported ({err})."));
+                    }
+                }
+            }
+            Message::LogKeep(days) => {
+                self.settings.log_keep_days = days;
+                self.save_settings();
+                crate::chatlog::prune(&crate::logging::dir(), days);
+            }
+            Message::LogChat(on) => {
+                let View::ServerOptions(index) = self.view else {
+                    return Task::none();
+                };
+                if let Some(server) = self.settings.servers.get_mut(index) {
+                    server.no_log = !on;
+                }
+                self.save_settings();
+                self.apply_log_settings();
+            }
+            Message::UiScale(pct) => {
+                self.settings.ui_scale = pct;
                 self.save_settings();
             }
             Message::ToggleThemes => {
@@ -195,6 +304,11 @@ impl App {
                     && server.ignored != names
                 {
                     server.ignored = names;
+                    // An id is kept only while the name it was ignored under is listed.
+                    let kept = server.ignored.clone();
+                    server
+                        .ignored_ids
+                        .retain(|(_, name)| kept.iter().any(|n| n.eq_ignore_ascii_case(name)));
                     self.save_settings();
                 }
             }

@@ -11,6 +11,7 @@ default = []
 fault-injection = []
 
 [dependencies]
+base64 = "0.22"
 log = "0.4"
 md-5 = "0.10"
 mvmcc-auth = { path = "../mvmcc-auth" }

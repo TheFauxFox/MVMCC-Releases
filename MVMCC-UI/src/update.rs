@@ -8,11 +8,14 @@
 //! old file is deleted at the next start, retrying until the old process has exited.
 //!
 //! The checksum guards against a damaged or cut-off download. It comes from the same
-//! release as the exe, so it is not a signature.
+//! release as the exe, so it is not a signature. The signature is: an ed25519 signature
+//! of the exe made on the owner's machine (`scripts/sign.mjs`), checked against
+//! `PUBLIC_KEY` before a download is kept and again before it is installed.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -26,6 +29,12 @@ const EXE: &str = "mvmcc-ui-windows-x64.exe";
 /// Far above any build; stops a wrong URL from filling the disk.
 const MAX_BYTES: usize = 200 * 1024 * 1024;
 
+/// The release signing key's public half, from `node scripts/sign.mjs keygen`.
+const PUBLIC_KEY: [u8; 32] = [
+    12, 232, 169, 169, 182, 22, 215, 89, 94, 221, 5, 32, 221, 70, 89, 211, 57, 153, 131, 166, 14,
+    48, 143, 50, 248, 58, 230, 53, 146, 60, 238, 67,
+];
+
 /// This build's version, as `Cargo.toml` says.
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
@@ -38,17 +47,14 @@ pub struct Ready {
 
 /// Looks for a newer release and downloads it. `Ok(None)` when this build is current.
 pub async fn fetch() -> Result<Option<Ready>, String> {
-    let http = reqwest::Client::builder()
-        .user_agent(concat!("mvmcc-ui/", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(120))
-        .build()
-        .map_err(|err| err.to_string())?;
+    let http =
+        crate::http::client(std::time::Duration::from_secs(120)).map_err(|err| err.to_string())?;
     let api = if cfg!(debug_assertions) {
         std::env::var("MVMCC_UPDATE_API").unwrap_or_else(|_| API.to_string())
     } else {
         API.to_string()
     };
-    fetch_from(&http, &api, CURRENT, &dir()).await
+    fetch_from(&http, &api, CURRENT, &dir(), &PUBLIC_KEY).await
 }
 
 fn dir() -> PathBuf {
@@ -60,6 +66,7 @@ async fn fetch_from(
     api: &str,
     current: &str,
     into: &Path,
+    key: &[u8; 32],
 ) -> Result<Option<Ready>, String> {
     let release: Value =
         serde_json::from_slice(&get(http, &format!("{api}/releases/latest")).await?)
@@ -80,9 +87,13 @@ async fn fetch_from(
     let sum = String::from_utf8(get(http, &asset(&format!("{EXE}.sha256"))?).await?)
         .map_err(|_| "checksum file is not text".to_string())?;
     let wanted = checksum(&sum).ok_or("checksum file has no SHA-256")?;
+    let signature = String::from_utf8(get(http, &asset(&format!("{EXE}.sig"))?).await?)
+        .map_err(|_| "signature file is not text".to_string())?;
     let path = into.join(format!("mvmcc-ui-{version}.exe"));
     // Left by an earlier run that was closed before restarting.
-    if fs::read(&path).is_ok_and(|bytes| hex(&Sha256::digest(bytes)) == wanted) {
+    if fs::read(&path).is_ok_and(|bytes| {
+        hex(&Sha256::digest(&bytes)) == wanted && verify(key, &bytes, &signature).is_ok()
+    }) {
         return Ok(Some(Ready {
             version: version.into(),
             path,
@@ -93,8 +104,11 @@ async fn fetch_from(
     if actual != wanted {
         return Err(format!("{EXE} failed its checksum ({actual})"));
     }
+    verify(key, &bytes, &signature).map_err(|err| format!("{EXE}: {err}"))?;
     fs::create_dir_all(into).map_err(|err| format!("{}: {err}", into.display()))?;
     fs::write(&path, &bytes).map_err(|err| format!("{}: {err}", path.display()))?;
+    fs::write(sig_path(&path), signature.trim())
+        .map_err(|err| format!("{}: {err}", path.display()))?;
     log::info!("update {version} downloaded to {}", path.display());
     Ok(Some(Ready {
         version: version.into(),
@@ -104,12 +118,44 @@ async fn fetch_from(
 
 /// Swaps the running exe for `ready`'s and starts it. The caller then exits.
 pub fn apply(ready: &Ready) -> Result<(), String> {
+    verify_file(&PUBLIC_KEY, &ready.path)?;
     let current = std::env::current_exe().map_err(|err| err.to_string())?;
     install(&current, &ready.path)?;
     std::process::Command::new(&current)
+        .arg(crate::instance::RESTARTED)
         .spawn()
         .map_err(|err| format!("could not start the new version: {err}"))?;
     Ok(())
+}
+
+fn sig_path(exe: &Path) -> PathBuf {
+    let mut name = exe.as_os_str().to_owned();
+    name.push(".sig");
+    PathBuf::from(name)
+}
+
+/// Checks the file against the signature saved beside it.
+fn verify_file(key: &[u8; 32], exe: &Path) -> Result<(), String> {
+    let bytes = fs::read(exe).map_err(|err| format!("{}: {err}", exe.display()))?;
+    let signature = fs::read_to_string(sig_path(exe))
+        .map_err(|err| format!("{}: {err}", sig_path(exe).display()))?;
+    verify(key, &bytes, &signature)
+}
+
+/// Checks `signature` (128 hex digits) over `bytes` against the release key.
+fn verify(key: &[u8; 32], bytes: &[u8], signature: &str) -> Result<(), String> {
+    let text = signature.trim();
+    if text.len() != 128 || !text.is_ascii() {
+        return Err("signature is not 64 bytes of hex".into());
+    }
+    let mut raw = [0u8; 64];
+    for (i, byte) in raw.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16)
+            .map_err(|_| "signature is not hex".to_string())?;
+    }
+    let key = VerifyingKey::from_bytes(key).map_err(|_| "no valid release key built in")?;
+    key.verify_strict(bytes, &Signature::from_bytes(&raw))
+        .map_err(|_| "failed its signature check".to_string())
 }
 
 /// The running exe moves aside and `new` is copied into its place; any failure puts it back.
@@ -197,6 +243,7 @@ async fn get(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
     use std::collections::HashMap;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -316,12 +363,33 @@ Connection: close
         base
     }
 
+    const SEED: [u8; 32] = [7; 32];
+
+    fn key() -> [u8; 32] {
+        SigningKey::from_bytes(&SEED).verifying_key().to_bytes()
+    }
+
+    fn sign(seed: &[u8; 32], exe: &[u8]) -> String {
+        hex(&SigningKey::from_bytes(seed).sign(exe).to_bytes())
+    }
+
     fn release(base: &str, tag: &str, exe: &[u8], digest: &str) -> HashMap<String, Vec<u8>> {
+        release_signed(base, tag, exe, digest, &sign(&SEED, exe))
+    }
+
+    fn release_signed(
+        base: &str,
+        tag: &str,
+        exe: &[u8],
+        digest: &str,
+        signature: &str,
+    ) -> HashMap<String, Vec<u8>> {
         let json = serde_json::json!({
             "tag_name": tag,
             "assets": [
                 { "name": EXE, "browser_download_url": format!("{base}/exe") },
                 { "name": format!("{EXE}.sha256"), "browser_download_url": format!("{base}/sum") },
+                { "name": format!("{EXE}.sig"), "browser_download_url": format!("{base}/sig") },
             ],
         });
         HashMap::from([
@@ -330,6 +398,7 @@ Connection: close
                 json.to_string().into_bytes(),
             ),
             ("/exe".to_string(), exe.to_vec()),
+            ("/sig".to_string(), signature.as_bytes().to_vec()),
             (
                 "/sum".to_string(),
                 format!("{digest}  {EXE}\n").into_bytes(),
@@ -352,28 +421,38 @@ Connection: close
         let into = tempdir("good");
         let http = reqwest::Client::new();
 
-        let ready = fetch_from(&http, &url, "0.1.0", &into)
+        let ready = fetch_from(&http, &url, "0.1.0", &into, &key())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(ready.version, "0.9.0");
         assert_eq!(fs::read(&ready.path).unwrap(), exe);
         // Asked again with the file already there, it is reused.
-        let again = fetch_from(&http, &url, "0.1.0", &into)
+        let again = fetch_from(&http, &url, "0.1.0", &into, &key())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(again, ready);
         // Already current, or ahead: nothing to do.
-        assert_eq!(fetch_from(&http, &url, "0.9.0", &into).await.unwrap(), None);
-        assert_eq!(fetch_from(&http, &url, "1.0.0", &into).await.unwrap(), None);
+        assert_eq!(
+            fetch_from(&http, &url, "0.9.0", &into, &key())
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            fetch_from(&http, &url, "1.0.0", &into, &key())
+                .await
+                .unwrap(),
+            None
+        );
     }
 
     #[tokio::test]
     async fn a_download_that_fails_its_checksum_is_not_kept() {
         let into = tempdir("bad");
         let url = serve(|base| release(base, "v0.9.0", b"tampered", &"0".repeat(64))).await;
-        let err = fetch_from(&reqwest::Client::new(), &url, "0.1.0", &into)
+        let err = fetch_from(&reqwest::Client::new(), &url, "0.1.0", &into, &key())
             .await
             .unwrap_err();
         assert!(err.contains("checksum"), "{err}");
@@ -381,11 +460,57 @@ Connection: close
     }
 
     #[tokio::test]
+    async fn a_release_signed_by_anyone_else_is_refused() {
+        let exe = b"pretend this is an exe".to_vec();
+        let digest = hex(&Sha256::digest(&exe));
+        let forged = sign(&[9; 32], &exe);
+        let unsigned = "0".repeat(128);
+        let http = reqwest::Client::new();
+        for (name, signature) in [("forged", forged), ("unsigned", unsigned)] {
+            let into = tempdir(name);
+            let url = serve(|base| release_signed(base, "v0.9.0", &exe, &digest, &signature)).await;
+            let err = fetch_from(&http, &url, "0.1.0", &into, &key())
+                .await
+                .unwrap_err();
+            assert!(err.contains("signature"), "{err}");
+            assert!(fs::read_dir(&into).unwrap().next().is_none());
+        }
+        // The key that ships until the owner makes one accepts nothing.
+        let url = serve(|base| release(base, "v0.9.0", &exe, &digest)).await;
+        assert!(
+            fetch_from(&http, &url, "0.1.0", &tempdir("zero"), &PUBLIC_KEY)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_download_changed_after_checking_is_not_installed() {
+        let exe = b"pretend this is an exe".to_vec();
+        let digest = hex(&Sha256::digest(&exe));
+        let url = serve(|base| release(base, "v0.9.0", &exe, &digest)).await;
+        let into = tempdir("swap");
+        let ready = fetch_from(&reqwest::Client::new(), &url, "0.1.0", &into, &key())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(verify_file(&key(), &ready.path).is_ok());
+        fs::write(&ready.path, b"something else").unwrap();
+        assert!(verify_file(&key(), &ready.path).is_err());
+    }
+
+    #[tokio::test]
     async fn a_missing_release_is_an_error_not_a_panic() {
         let url = serve(|_| HashMap::new()).await;
-        let err = fetch_from(&reqwest::Client::new(), &url, "0.1.0", &tempdir("none"))
-            .await
-            .unwrap_err();
+        let err = fetch_from(
+            &reqwest::Client::new(),
+            &url,
+            "0.1.0",
+            &tempdir("none"),
+            &key(),
+        )
+        .await
+        .unwrap_err();
         assert!(err.contains("404"), "{err}");
     }
 }

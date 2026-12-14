@@ -170,7 +170,7 @@ fn app_with_tab() -> (App, TabId) {
     tab.players = ["Steve", "stevie", "Alex"]
         .iter()
         .map(|name| ListedPlayer {
-            id: String::new(),
+            id: format!("id-{name}"),
             name: (*name).into(),
             spans: Vec::new(),
         })
@@ -601,7 +601,13 @@ fn any_end_but_a_login_elsewhere_reconnects() {
         tab_event(&mut app, id, event);
         app.tab(id).unwrap().retry_at.is_some()
     };
-    assert!(retries(kick(Some("multiplayer.disconnect.banned"))));
+    assert!(!retries(kick(Some("multiplayer.disconnect.banned"))));
+    assert!(!retries(kick(Some(
+        "multiplayer.disconnect.not_whitelisted"
+    ))));
+    assert!(retries(kick(Some(
+        "multiplayer.disconnect.server_shutdown"
+    ))));
     assert!(retries(kick(None)));
     assert!(retries(failed(ErrorKind::TimedOut)));
     assert!(retries(failed(ErrorKind::Auth)));
@@ -906,7 +912,7 @@ fn right_clicking_a_line_copies_it_and_marks_it_for_a_moment() {
     chat(&mut app, id, "Steve", "copy me", None);
     let line = app.tab(id).unwrap().lines.last().unwrap();
     assert_eq!(line.kind.text(), "<Steve> copy me");
-    let (line, time) = (line.id, line.time.clone());
+    let (line, time) = (line.id, line.at.format("%H:%M").to_string());
 
     use iced::mouse::{Button, Event as Mouse};
     use iced::{Event, Settings};
@@ -931,6 +937,127 @@ fn right_clicking_a_line_copies_it_and_marks_it_for_a_moment() {
     assert_eq!(app.copied, Some((id, line)));
     let _ = app.update(Message::CopyDone(id, line));
     assert_eq!(app.copied, None);
+}
+
+#[test]
+fn servers_move_and_take_a_group() {
+    let (mut app, _) = app_with_tab();
+    let first = app.settings.servers[0].address.clone();
+    app.remember_server("Other", "other.example.net");
+    app.selected = Some(0);
+    let _ = app.update(Message::MoveServer(0, true));
+    assert_eq!(app.selected, Some(0), "can't move past the top");
+    let _ = app.update(Message::MoveServer(0, false));
+    assert_eq!(app.settings.servers[1].address, first);
+    assert_eq!(app.selected, Some(1));
+    let _ = app.update(Message::MoveServer(1, false));
+    assert_eq!(app.settings.servers[1].address, first, "nor the bottom");
+
+    let _ = app.update(Message::EditServer(1));
+    let _ = app.update(Message::FormGroup(" Friends ".into()));
+    let _ = app.update(Message::FormSave);
+    assert_eq!(app.settings.servers[1].group, "Friends");
+}
+
+#[test]
+fn a_burst_of_lines_is_spread_out_and_dropped_with_the_connection() {
+    let (mut app, id) = app_with_tab();
+    let chats = |app: &mut App| {
+        app.pending
+            .drain(..)
+            .filter(|cmd| matches!(cmd, LinkCmd::Chat { .. }))
+            .count()
+    };
+    for n in 0..8 {
+        app.tab_mut(id).unwrap().draft = format!("line {n}");
+        let _ = app.update(Message::Send(id));
+    }
+    assert_eq!(chats(&mut app), SPAM_BURST);
+    assert_eq!(app.tab(id).unwrap().outbox.len(), 3);
+    let later = std::time::Instant::now() + SPAM_WINDOW + std::time::Duration::from_secs(1);
+    let _ = app.update(Message::OutboxTick(later));
+    assert_eq!(chats(&mut app), 3);
+    assert!(app.tab(id).unwrap().outbox.is_empty());
+    app.tab_mut(id).unwrap().sent_at.clear();
+
+    for n in 0..8 {
+        app.tab_mut(id).unwrap().draft = format!("again {n}");
+        let _ = app.update(Message::Send(id));
+    }
+    assert_eq!(app.tab(id).unwrap().outbox.len(), 3);
+    let problem = crate::problem::failed(mvmcc_core::ErrorKind::Closed, "", "x", false);
+    app.tab_mut(id).unwrap().go_offline(problem);
+    assert!(app.tab(id).unwrap().outbox.is_empty());
+}
+
+#[test]
+fn the_new_messages_divider_marks_where_the_tab_was_left() {
+    let (mut app, id) = app_with_tab();
+    let _ = app.update(Message::ShowTab(id));
+    chat(&mut app, id, "Alex", "seen", None);
+    assert_eq!(app.tab(id).unwrap().divider, None);
+    let _ = app.update(Message::ShowServers);
+    chat(&mut app, id, "Alex", "first new", None);
+    let first = app.tab(id).unwrap().lines.last().unwrap().id;
+    chat(&mut app, id, "Alex", "second new", None);
+    assert_eq!(app.tab(id).unwrap().divider, Some(first));
+    // Back and away again: the next unread run starts a new divider.
+    let _ = app.update(Message::ShowTab(id));
+    let _ = app.update(Message::ShowServers);
+    chat(&mut app, id, "Alex", "third new", None);
+    let third = app.tab(id).unwrap().lines.last().unwrap().id;
+    assert_eq!(app.tab(id).unwrap().divider, Some(third));
+}
+
+#[test]
+fn open_tabs_come_back_for_signed_in_accounts_unless_switched_off() {
+    let (mut app, _) = app_with_tab();
+    app.tabs.clear();
+    let account = crate::store::Account {
+        id: "abc".into(),
+        name: "Alex".into(),
+    };
+    app.accounts = vec![account.clone()];
+    app.settings.no_reopen = false;
+    app.settings.open_tabs = vec![
+        ("play.example.net".into(), "abc".into()),
+        ("gone.example.net".into(), "someone-else".into()),
+    ];
+    app.reopen_tabs();
+    assert_eq!(app.tabs.len(), 1);
+    assert_eq!(app.tabs[0].address, "play.example.net");
+    assert_eq!(app.tabs[0].who.key(), "abc");
+    assert_eq!(app.tabs[0].phase, Phase::Connecting);
+
+    // Closing it takes it off the list.
+    let id = app.tabs[0].id;
+    let _ = app.update(Message::CloseTab(id));
+    assert!(app.settings.open_tabs.is_empty());
+
+    app.settings.open_tabs = vec![("play.example.net".into(), "abc".into())];
+    app.settings.no_reopen = true;
+    app.reopen_tabs();
+    assert!(app.tabs.is_empty());
+}
+
+#[test]
+fn a_muted_tab_has_no_dot_and_no_notification() {
+    let (mut app, id) = app_with_tab();
+    let index = app.server_index("127.0.0.1").unwrap();
+    let _ = app.update(Message::ShowServerOptions(index));
+    let _ = app.update(Message::Notify(true));
+    let _ = app.update(Message::ShowServers);
+    let _ = app.update(Message::ToggleMute(id));
+    chat(&mut app, id, "Steve", "hi tester", None);
+    let tab = app.tab(id).unwrap();
+    assert!(tab.lines.last().unwrap().mention);
+    assert!(!tab.unread && !tab.mentioned);
+    assert!(app.last_notification.is_none());
+
+    let _ = app.update(Message::ToggleMute(id));
+    chat(&mut app, id, "Steve", "tester?", None);
+    assert!(app.tab(id).unwrap().mentioned);
+    assert!(app.last_notification.is_some());
 }
 
 #[test]
@@ -962,6 +1089,17 @@ fn ignored_players_are_not_shown_until_unignored() {
     assert!(app.settings.servers[0].ignored.is_empty());
     chat(&mut app, id, "Steve", "back", None);
     assert_eq!(shown(&app), ["<Alex> hello", "<Steve> back"]);
+
+    // An ignored account stays ignored under a new name.
+    let _ = app.update(Message::ToggleIgnore(id, "Steve".into()));
+    assert_eq!(app.settings.servers[0].ignored_ids[0].0, "id-Steve");
+    app.tab_mut(id).unwrap().players[0].name = "Steve2".into();
+    chat(&mut app, id, "Steve2", "renamed", None);
+    assert_eq!(shown(&app), ["<Alex> hello", "<Steve> back"]);
+    let _ = app.update(Message::ToggleIgnore(id, "Steve2".into()));
+    assert!(app.settings.servers[0].ignored.is_empty());
+    assert!(app.settings.servers[0].ignored_ids.is_empty());
+    app.tab_mut(id).unwrap().players[0].name = "Steve".into();
 
     // Ourselves can't be ignored.
     let _ = app.update(Message::ToggleIgnore(id, "tester".into()));
@@ -1130,4 +1268,86 @@ fn a_stay_active_command_runs_only_after_a_quiet_spell() {
     // Out of range is held to it.
     assert_eq!(store::stay_active_secs(1), 5);
     assert_eq!(store::stay_active_secs(0), 300);
+}
+
+#[test]
+fn the_action_bar_is_a_strip_not_a_chat_line() {
+    let (mut app, id) = joined_tab();
+    chatlog::LOGGED.with_borrow_mut(Vec::clear);
+    let lines = app.tab(id).unwrap().lines.len();
+    let bar = |text: &str| {
+        TabEvent::Overlay(vec![mvmcc_chat::Span {
+            text: text.into(),
+            ..Default::default()
+        }])
+    };
+    tab_event(&mut app, id, bar("Mana 10/20"));
+    tab_event(&mut app, id, bar("Mana 11/20"));
+    let tab = app.tab(id).unwrap();
+    assert_eq!(tab.lines.len(), lines);
+    assert!(!tab.unread);
+    assert_eq!(
+        spans_to_plain(&tab.overlay.as_ref().unwrap().0),
+        "Mana 11/20"
+    );
+    assert!(chatlog::LOGGED.with_borrow(Vec::is_empty));
+    // Empty clears it, and so does an expired one.
+    tab_event(&mut app, id, bar(""));
+    assert!(app.tab(id).unwrap().overlay.is_none());
+    tab_event(&mut app, id, bar("again"));
+    let _ = app.update(Message::OverlayTick(
+        Instant::now() + Duration::from_secs(6),
+    ));
+    assert!(app.tab(id).unwrap().overlay.is_none());
+}
+
+#[test]
+fn boss_bars_and_the_sidebar_are_state_not_chat_lines() {
+    let (mut app, id) = joined_tab();
+    chatlog::LOGGED.with_borrow_mut(Vec::clear);
+    let lines = app.tab(id).unwrap().lines.len();
+    let span = |text: &str| mvmcc_chat::Span {
+        text: text.into(),
+        ..Default::default()
+    };
+    let bar = mvmcc_core::BossBar {
+        id: [1; 16],
+        title: vec![span("Dragon")],
+        health: 0.5,
+        color: mvmcc_core::BossColor::Red,
+        notches: 0,
+    };
+    tab_event(&mut app, id, TabEvent::BossBars(vec![bar]));
+    tab_event(
+        &mut app,
+        id,
+        TabEvent::Sidebar(Some(mvmcc_core::Sidebar {
+            title: vec![span("Stats")],
+            lines: vec![mvmcc_core::SidebarLine {
+                spans: vec![span("Kills")],
+                score: Some("3".into()),
+            }],
+        })),
+    );
+    let tab = app.tab(id).unwrap();
+    assert_eq!(tab.lines.len(), lines);
+    assert!(!tab.unread);
+    assert_eq!(tab.bars.len(), 1);
+    assert_eq!(tab.sidebar.as_ref().unwrap().lines.len(), 1);
+    assert!(chatlog::LOGGED.with_borrow(Vec::is_empty));
+    tab_event(&mut app, id, TabEvent::BossBars(Vec::new()));
+    tab_event(&mut app, id, TabEvent::Sidebar(None));
+    let tab = app.tab(id).unwrap();
+    assert!(tab.bars.is_empty());
+    assert!(tab.sidebar.is_none());
+}
+
+#[test]
+fn a_clicked_link_waits_for_confirmation() {
+    let (mut app, id) = joined_tab();
+    let url = "https://example.com/real".to_string();
+    let _ = app.update(Message::ChatClick(id, Click::OpenUrl(url.clone())));
+    assert_eq!(app.link_confirm.as_deref(), Some(url.as_str()));
+    let _ = app.update(Message::ConfirmLink(false));
+    assert!(app.link_confirm.is_none());
 }

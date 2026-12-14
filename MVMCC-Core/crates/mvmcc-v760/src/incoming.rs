@@ -210,7 +210,7 @@ pub(crate) fn player_chat_760(
     let _salt = r.i64()?;
     let count = r.varint()?;
     if !(0..=5).contains(&count) {
-        return Err(ProtoError::NegativeLength);
+        return Err(ProtoError::OutOfRange);
     }
     for _ in 0..count {
         r.uuid()?;
@@ -221,7 +221,7 @@ pub(crate) fn player_chat_760(
     if r.varint()? == 2 {
         let longs = r.varint()?;
         if !(0..=16).contains(&longs) {
-            return Err(ProtoError::NegativeLength);
+            return Err(ProtoError::OutOfRange);
         }
         r.skip(longs as usize * 8)?;
     }

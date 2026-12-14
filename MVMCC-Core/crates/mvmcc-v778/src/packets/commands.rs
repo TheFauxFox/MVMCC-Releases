@@ -263,7 +263,13 @@ impl Walk<'_> {
                 .filter(|&c| tree.nodes[c].argument.is_some())
                 .collect(),
         };
+        // The scan above and each candidate tried count, so wide trees run out of steps too.
+        self.steps += children.len();
         for child in candidates {
+            self.steps += 1;
+            if self.steps > MAX_STEPS {
+                return false;
+            }
             let node = &tree.nodes[child];
             let end = match &node.argument {
                 None => pos + word.len(),
@@ -542,6 +548,25 @@ mod tests {
         let looped = [N::Root(&[1]), N::Lit("a", &[], false, Some(0))];
         let tree = decode(&packet(&looped), TYPES).unwrap();
         assert_eq!(tree.signable(&"a ".repeat(100), false), None);
+    }
+
+    /// Many argument nodes that all lead to each other: the search is cut short by a
+    /// budget that counts the candidates tried, not only the calls.
+    #[test]
+    fn a_wide_hostile_tree_is_given_up_on_quickly() {
+        let all: Vec<i32> = (1..=2000).collect();
+        let mut nodes = vec![N::Root(&all)];
+        for _ in 0..2000 {
+            nodes.push(N::Arg("w", 5, &[], &all, false));
+        }
+        let tree = decode(&packet(&nodes), TYPES).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(tree.signable(&"x ".repeat(30), false), None);
+        assert!(
+            started.elapsed().as_millis() < 250,
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     /// The trees vanilla 26.4 sends a non-operator and an operator (captured from a CI

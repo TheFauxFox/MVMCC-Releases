@@ -59,6 +59,8 @@ const JAVA = 25;
 interface Event {
   kind: string;
   names?: string[];
+  sidebar?: { title: string; lines: { text: string; score: string | null }[] } | null;
+  bars?: { title: string; health: number; color: string }[];
 }
 
 const checks: { name: string; pass: boolean; evidence?: string[] }[] = [];
@@ -269,6 +271,70 @@ async function chatChecks(server: Server): Promise<void> {
   check("other kicks are retried", await alex.wait(/status: play/, 20_000, mark), alex);
 }
 
+/** Waits until the client's latest event of this kind satisfies `ok`. */
+async function latest(me: Client, kind: string, ok: (event: Event) => boolean, timeoutMs = 10_000): Promise<Event | null> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const events = completeLines<Event>(await readFile(me.events, "utf8")).filter((e) => e.kind === kind);
+    const last = events.at(-1);
+    if (last && ok(last)) return last;
+    if (Date.now() > deadline) return null;
+    await sleep(100);
+  }
+}
+
+const lineTexts = (event: Event | null) => event?.sidebar?.lines.map((l) => (l.score === null ? l.text : `${l.text}: ${l.score}`)).join("|");
+
+/** The scoreboard sidebar (title, sorting, a team's prefix, removal) and, from 1.13, a boss bar. */
+async function boardChecks(server: Server): Promise<void> {
+  const me = await server.client("Mvmcc");
+  check("board: join", (await server.wait(joined("Mvmcc"))) && (await me.wait(/status: play/)), me);
+  const title = FLATTENED ? '{"text":"Board"}' : "Board";
+  const teamPrefix = FLATTENED ? ["team modify t1 prefix {\"text\":\"T-\"}"] : ["scoreboard teams option t1 prefix T-"];
+  // Settings other than the defaults, which have their own shapes on the wire.
+  const teamSettings = FLATTENED
+    ? ["team modify t1 suffix {\"text\":\"+\"}", "team modify t1 nametagVisibility never", "team modify t1 collisionRule never", "team modify t1 color red"]
+    : [];
+  const teamed = FLATTENED ? "T-Alpha+" : "T-Alpha";
+  for (const command of [
+    `scoreboard objectives add board dummy ${title}`,
+    "scoreboard objectives setdisplay sidebar board",
+    "scoreboard players set Alpha board 5",
+    "scoreboard players set Beta board 9",
+    FLATTENED ? "team add t1" : "scoreboard teams add t1",
+    ...teamPrefix,
+    ...teamSettings,
+    FLATTENED ? "team join t1 Alpha" : "scoreboard teams join t1 Alpha",
+  ]) {
+    server.type(command);
+  }
+  const shown = await latest(me, "sidebar", (e) => lineTexts(e) === `Beta: 9|${teamed}: 5`);
+  check("sidebar: title, sorted lines and a team's prefix and suffix", shown?.sidebar?.title === "Board" && lineTexts(shown) === `Beta: 9|${teamed}: 5`, me);
+  if (PROTOCOL >= 765) {
+    server.type("scoreboard objectives modify board numberformat blank");
+    const blank = await latest(me, "sidebar", (e) => lineTexts(e) === `Beta|${teamed}`);
+    check("sidebar: blank number format hides the scores", lineTexts(blank) === `Beta|${teamed}`, me);
+  }
+  server.type("scoreboard players reset Alpha board");
+  const reset = await latest(me, "sidebar", (e) => e.sidebar?.lines.length === 1);
+  check("sidebar: a reset score leaves", reset?.sidebar?.lines.length === 1, me);
+  server.type("scoreboard objectives setdisplay sidebar");
+  const cleared = await latest(me, "sidebar", (e) => e.sidebar === null);
+  check("sidebar: clearing the slot removes it", cleared?.sidebar === null, me);
+
+  if (FLATTENED) {
+    server.type('bossbar add mvmcc:b {"text":"Boss"}');
+    server.type("bossbar set mvmcc:b players Mvmcc");
+    server.type("bossbar set mvmcc:b color red");
+    server.type("bossbar set mvmcc:b value 50");
+    const bar = await latest(me, "bossbars", (e) => e.bars?.[0]?.health === 0.5 && e.bars[0].color === "Red");
+    check("boss bar: title, colour and health", bar?.bars?.[0]?.title === "Boss", me);
+    server.type("bossbar remove mvmcc:b");
+    const gone = await latest(me, "bossbars", (e) => e.bars?.length === 0);
+    check("boss bar: removed", gone?.bars?.length === 0, me);
+  }
+}
+
 async function idleChecks(server: Server): Promise<void> {
   const capture = path.join(server.dir, "capture");
   const busy = await server.client("Busy", "--capture", capture);
@@ -420,6 +486,7 @@ async function main(): Promise<void> {
   let error: string | null = null;
   const phases: [string, Record<string, string>, (server: Server) => Promise<void>][] = [
     [`chat-${PROTOCOL}`, {}, chatChecks],
+    [`board-${PROTOCOL}`, {}, boardChecks],
     [
       `idle-${PROTOCOL}`,
       {

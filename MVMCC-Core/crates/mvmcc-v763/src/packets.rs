@@ -93,8 +93,8 @@ impl TabList {
         let mut r = Reader::new(body);
         let actions = r.u8()?;
         let count = r.varint()?;
-        if !(0..=4096).contains(&count) {
-            return Err(ProtoError::NegativeLength);
+        if !(0..=65_536).contains(&count) {
+            return Err(ProtoError::OutOfRange);
         }
         let mut sessions = Vec::new();
         for _ in 0..count {
@@ -154,8 +154,8 @@ impl TabList {
     pub(crate) fn remove(&mut self, body: &[u8]) -> Result<(), ProtoError> {
         let mut r = Reader::new(body);
         let count = r.varint()?;
-        if !(0..=4096).contains(&count) {
-            return Err(ProtoError::NegativeLength);
+        if !(0..=65_536).contains(&count) {
+            return Err(ProtoError::OutOfRange);
         }
         for _ in 0..count {
             self.0.remove(&r.uuid()?);
@@ -225,6 +225,12 @@ pub(crate) fn client_settings(settings: &ClientSettings) -> Vec<u8> {
     out.into_vec()
 }
 
+/// Whether a `system_chat` packet goes above the hotbar, which is not chat.
+pub(crate) fn chat_overlay(body: &[u8]) -> bool {
+    let mut r = Reader::new(body);
+    r.string(MAX_TEXT).is_ok() && r.u8().is_ok_and(|b| b != 0)
+}
+
 /// A title or subtitle.
 pub(crate) fn title_text(body: &[u8]) -> Option<Vec<Span>> {
     Some(component(&Reader::new(body).string(MAX_TEXT).ok()?))
@@ -264,7 +270,7 @@ pub(crate) fn completions(body: &[u8]) -> Result<Completions, ProtoError> {
     let length = usize::try_from(r.varint()?).map_err(|_| ProtoError::NegativeLength)?;
     let count = r.varint()?;
     if !(0..=4096).contains(&count) {
-        return Err(ProtoError::NegativeLength);
+        return Err(ProtoError::OutOfRange);
     }
     let matches = (0..count)
         .map(|_| {
@@ -297,6 +303,33 @@ pub(crate) fn utf16_to_byte(text: &str, units: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_big_players_list_is_applied_not_dropped() {
+        let mut w = Writer::new();
+        w.u8(LISTED);
+        w.varint(5000);
+        for i in 0..5000u16 {
+            let mut id = [0u8; 16];
+            id[..2].copy_from_slice(&i.to_be_bytes());
+            w.uuid(&id);
+            w.bool(true);
+        }
+        assert!(TabList::default().apply(&w.into_vec()).is_ok());
+    }
+
+    #[test]
+    fn only_the_hotbar_position_is_an_overlay() {
+        let body = |tail: &[u8]| {
+            let mut b = vec![2, b'h', b'i'];
+            b.extend_from_slice(tail);
+            b
+        };
+        assert!(chat_overlay(&body(&[1])));
+        assert!(!chat_overlay(&body(&[0])));
+        assert!(!chat_overlay(&body(&[])));
+        assert!(!chat_overlay(&[]));
+    }
     use super::*;
 
     fn add(players: &mut TabList, id: u8, name: &str, listed: bool) {

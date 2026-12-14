@@ -23,6 +23,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .padding([6, 12])
             .style(style::secondary)
             .on_press(Message::AddServer),
+        button(text("Import from Minecraft").size(13))
+            .padding([6, 12])
+            .style(style::secondary)
+            .on_press(Message::ImportServers),
         button(text("Refresh").size(13))
             .padding([6, 12])
             .style(style::secondary)
@@ -31,6 +35,19 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .spacing(8)
     .align_y(Center);
     if let Some(index) = selected {
+        let last = app.settings.servers.len() - 1;
+        toolbar = toolbar.push(
+            button(text("Up").size(13))
+                .padding([6, 12])
+                .style(style::secondary)
+                .on_press_maybe((index > 0).then_some(Message::MoveServer(index, true))),
+        );
+        toolbar = toolbar.push(
+            button(text("Down").size(13))
+                .padding([6, 12])
+                .style(style::secondary)
+                .on_press_maybe((index < last).then_some(Message::MoveServer(index, false))),
+        );
         toolbar = toolbar.push(
             button(text("Remove").size(13))
                 .padding([6, 12])
@@ -68,6 +85,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
                         .on_submit(Message::FormSave)
                         .padding([7, 10])
                         .width(200)
+                        .style(style::field),
+                    text_input("Group (optional)", &form.group)
+                        .on_input(Message::FormGroup)
+                        .on_submit(Message::FormSave)
+                        .padding([7, 10])
+                        .width(140)
                         .style(style::field),
                     text_input("Address, e.g. play.example.net", &form.address)
                         .on_input(Message::FormAddress)
@@ -115,19 +138,32 @@ pub fn view(app: &App) -> Element<'_, Message> {
         )
         .into()
     } else {
-        scrollable(Column::with_children(
-            app.settings
-                .servers
-                .iter()
-                .enumerate()
-                .map(|(index, server)| server_row(app, index, server, selected == Some(index))),
-        ))
-        .direction(Direction::Vertical(
-            Scrollbar::new().width(6).scroller_width(6),
-        ))
-        .style(style::scroll)
-        .height(Fill)
-        .into()
+        let mut rows = Column::new();
+        let mut group: Option<&str> = None;
+        for (index, server) in app.settings.servers.iter().enumerate() {
+            let this = server.group.as_str();
+            // A heading wherever the group changes, so moving a server regroups it.
+            if group != Some(this) && (!this.is_empty() || group.is_some_and(|g| !g.is_empty())) {
+                rows = rows.push(
+                    container(
+                        text(if this.is_empty() { "Other" } else { this })
+                            .size(12)
+                            .font(SEMIBOLD)
+                            .color(style::colours().muted),
+                    )
+                    .padding([8, 16]),
+                );
+            }
+            group = Some(this);
+            rows = rows.push(server_row(app, index, server, selected == Some(index)));
+        }
+        scrollable(rows)
+            .direction(Direction::Vertical(
+                Scrollbar::new().width(6).scroller_width(6),
+            ))
+            .style(style::scroll)
+            .height(Fill)
+            .into()
     };
     let hint = container(
         text("Double-click a server to join it.")

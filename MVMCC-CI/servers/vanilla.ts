@@ -119,6 +119,7 @@ export async function prepareRun(
   await rm(path.join(dir, "world"), { recursive: true, force: true });
   await writeFile(path.join(dir, "eula.txt"), "eula=true\n");
   const properties = new Map<string, string>([
+    ["server-ip", "127.0.0.1"],
     ["server-port", String(gamePort)],
     ["online-mode", "false"],
     ["white-list", "false"],

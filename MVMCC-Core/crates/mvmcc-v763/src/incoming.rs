@@ -168,7 +168,7 @@ pub(crate) fn player_chat(
     let _salt = r.i64()?;
     let seen = r.varint()?;
     if !(0..=20).contains(&seen) {
-        return Err(ProtoError::NegativeLength);
+        return Err(ProtoError::OutOfRange);
     }
     for _ in 0..seen {
         // A message already known by number, or its whole signature.
@@ -186,7 +186,7 @@ pub(crate) fn player_chat(
     if r.varint()? == 2 {
         let longs = r.varint()?;
         if !(0..=16).contains(&longs) {
-            return Err(ProtoError::NegativeLength);
+            return Err(ProtoError::OutOfRange);
         }
         r.skip(longs as usize * 8)?;
     }

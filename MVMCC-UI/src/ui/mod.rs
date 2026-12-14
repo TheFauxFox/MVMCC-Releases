@@ -6,7 +6,7 @@ mod chat;
 pub mod colour_picker;
 mod dropdown;
 mod logs;
-mod players;
+pub mod players;
 mod server_options;
 mod servers;
 mod settings;
@@ -31,6 +31,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
             if let Some(ready) = &app.update {
                 main = main.push(update_bar(ready)).push(hrule());
             }
+            if let Some(note) = &app.settings_note {
+                main = main.push(settings_bar(note)).push(hrule());
+            }
+            if let Some(url) = &app.link_confirm {
+                main = main.push(link_bar(url)).push(hrule());
+            }
             let main = main.push(body(app));
             if app.menu_open {
                 stack![
@@ -50,6 +56,49 @@ pub fn view(app: &App) -> Element<'_, Message> {
             }
         }
     }
+}
+
+/// Shown above everything after a link in the chat is clicked: where it goes, as the
+/// server wrote it, before the browser opens.
+fn link_bar(url: &str) -> Element<'_, Message> {
+    container(
+        row![
+            text("Open this link?").size(13).font(style::SEMIBOLD),
+            text(url).size(13).color(style::colours().muted).width(Fill),
+            button(text("Cancel").size(13))
+                .padding([5, 14])
+                .style(style::secondary)
+                .on_press(Message::ConfirmLink(false)),
+            button(text("Open").size(13).font(style::SEMIBOLD))
+                .padding([5, 16])
+                .style(style::primary)
+                .on_press(Message::ConfirmLink(true)),
+        ]
+        .spacing(12)
+        .align_y(iced::Center),
+    )
+    .padding([6, 12])
+    .style(style::notice(style::colours().accent))
+    .into()
+}
+
+/// Shown above everything when the saved settings could not be read.
+fn settings_bar(note: &str) -> Element<'_, Message> {
+    container(
+        row![
+            text(note).size(13),
+            space::horizontal(),
+            button(text("Dismiss").size(13))
+                .padding([5, 14])
+                .style(style::secondary)
+                .on_press(Message::DismissSettingsNote),
+        ]
+        .spacing(12)
+        .align_y(iced::Center),
+    )
+    .padding([6, 12])
+    .style(style::notice(style::colours().danger))
+    .into()
 }
 
 /// Shown above everything while a downloaded update waits for a restart.
@@ -111,7 +160,21 @@ fn with_players<'a>(
     row![
         main,
         vrule(),
-        players::view(tab, ignored, &app.skins, app.settings.compact)
+        stack![
+            players::view(
+                tab,
+                ignored,
+                &app.skins,
+                app.settings.compact,
+                players::width(&app.settings)
+            ),
+            container(
+                mouse_area(space().width(5).height(Fill))
+                    .on_press(Message::SplitPress)
+                    .interaction(iced::mouse::Interaction::ResizingHorizontally)
+            )
+            .align_left(Fill)
+        ]
     ]
     .into()
 }

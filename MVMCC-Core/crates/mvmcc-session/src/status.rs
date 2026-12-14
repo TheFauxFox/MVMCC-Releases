@@ -18,13 +18,27 @@ pub struct StatusQuery {
 /// Server-list status ping. A separate connection from login: handshake intent 1, status request, ping.
 /// The address is resolved as for a join (SRV record on the default port).
 pub async fn query_status(server: &str) -> Result<StatusQuery, SessionError> {
-    let (host, port) = resolve(server).await?;
-    query_resolved(&host, port).await
+    query_status_within(server, std::time::Duration::from_secs(15)).await
+}
+
+/// One deadline for the whole ping, so a server that drips a byte at a time can't hold it
+/// (the per-read timeout alone restarts with every byte).
+async fn query_status_within(
+    server: &str,
+    deadline: std::time::Duration,
+) -> Result<StatusQuery, SessionError> {
+    let ping = async {
+        let (host, port) = resolve(server).await?;
+        query_resolved(&host, port).await
+    };
+    tokio::time::timeout(deadline, ping)
+        .await
+        .map_err(|_| SessionError::TimedOut(format!("no status from {server} in time")))?
 }
 
 /// The status ping at an address already resolved.
 pub(crate) async fn query_resolved(host: &str, port: u16) -> Result<StatusQuery, SessionError> {
-    let mut stream = crate::dial(&format!("{host}:{port}")).await?;
+    let mut stream = crate::dial(&mvmcc_common::join_host(host, port)).await?;
     let mut hello = Writer::new();
     hello.varint(PROTOCOL);
     hello.string(host);
@@ -123,6 +137,33 @@ async fn read_packet(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that sends its reply one byte at a time, each well inside the read timeout.
+    #[tokio::test]
+    async fn a_dripping_server_hits_the_overall_deadline() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut out = Writer::new();
+            out.string(&"x".repeat(200));
+            let reply = encode_frame(0, &out.into_vec(), Compression::Off).unwrap();
+            for byte in reply {
+                if socket.write_all(&[byte]).await.is_err() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        });
+        let started = std::time::Instant::now();
+        let result = query_status_within(
+            &format!("127.0.0.1:{port}"),
+            std::time::Duration::from_millis(400),
+        )
+        .await;
+        assert!(matches!(result, Err(SessionError::TimedOut(_))));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
 
     /// A fake server that answers the status request, then holds the pong for 60 ms.
     #[tokio::test]

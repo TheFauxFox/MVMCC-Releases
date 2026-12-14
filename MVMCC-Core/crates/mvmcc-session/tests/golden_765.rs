@@ -344,6 +344,9 @@ async fn serve(version: i32, listener: TcpListener) -> Vec<String> {
     let mut system = text(version, "\u{a7}cSystem line");
     system.push(0);
     s.send("minecraft:system_chat", &system).await;
+    let mut above = text(version, "above the hotbar by flag");
+    above.push(1);
+    s.send("minecraft:system_chat", &above).await;
     for name in [
         "minecraft:set_title_text",
         "minecraft:set_subtitle_text",

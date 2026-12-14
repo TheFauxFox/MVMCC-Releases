@@ -28,3 +28,6 @@ rustc-ice-*.txt
 # Runtime logs (latest.log, debug.log and compressed archives)
 logs/
 dist/
+
+# Signing keys never go in a repo
+*.pem

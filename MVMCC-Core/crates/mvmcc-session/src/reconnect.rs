@@ -67,10 +67,20 @@ impl Backoff {
     }
 }
 
-/// False only when reconnecting would fight the user's own login elsewhere. `key` is the
-/// reason's translation key ([`crate::Event::Kicked`]'s `key`).
+/// A ban or a whitelist refusal: asking again every minute gets nowhere and can get an
+/// address flagged. Only vanilla's wording has a key; a plugin's own message is retried.
+pub fn barred_kick(key: Option<&str>) -> bool {
+    key.is_some_and(|key| {
+        key.starts_with("multiplayer.disconnect.banned")
+            || key == "multiplayer.disconnect.not_whitelisted"
+    })
+}
+
+/// False when reconnecting would fight the user's own login elsewhere, or when the
+/// server has banned or not whitelisted us. `key` is the reason's translation key
+/// ([`crate::Event::Kicked`]'s `key`).
 pub fn retryable_kick(key: Option<&str>) -> bool {
-    key != Some(DUPLICATE_LOGIN_KEY)
+    key != Some(DUPLICATE_LOGIN_KEY) && !barred_kick(key)
 }
 
 #[cfg(test)]
@@ -120,9 +130,20 @@ mod tests {
     }
 
     #[test]
-    fn every_kick_but_a_login_elsewhere_is_retried() {
+    fn bans_whitelists_and_a_login_elsewhere_are_not_retried() {
         assert!(!retryable_kick(Some(DUPLICATE_LOGIN_KEY)));
-        assert!(retryable_kick(Some("multiplayer.disconnect.banned")));
+        for key in [
+            "multiplayer.disconnect.banned",
+            "multiplayer.disconnect.banned.reason",
+            "multiplayer.disconnect.banned.expiration",
+            "multiplayer.disconnect.banned_ip.reason",
+            "multiplayer.disconnect.banned_ip.expiration",
+            "multiplayer.disconnect.not_whitelisted",
+        ] {
+            assert!(!retryable_kick(Some(key)), "{key}");
+            assert!(barred_kick(Some(key)), "{key}");
+        }
+        assert!(!barred_kick(Some("multiplayer.disconnect.server_full")));
         assert!(retryable_kick(Some(
             "multiplayer.disconnect.server_shutdown"
         )));

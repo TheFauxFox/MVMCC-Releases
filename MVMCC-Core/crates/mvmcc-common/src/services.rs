@@ -172,67 +172,14 @@ mod mock {
     }
 
     fn base64_encode(bytes: &[u8]) -> String {
-        const TABLE: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = String::new();
-        let mut i = 0;
-        while i + 3 <= bytes.len() {
-            let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8) | bytes[i + 2] as u32;
-            out.push(TABLE[((n >> 18) & 63) as usize] as char);
-            out.push(TABLE[((n >> 12) & 63) as usize] as char);
-            out.push(TABLE[((n >> 6) & 63) as usize] as char);
-            out.push(TABLE[(n & 63) as usize] as char);
-            i += 3;
-        }
-        if bytes.len() - i == 1 {
-            let n = (bytes[i] as u32) << 16;
-            out.push(TABLE[((n >> 18) & 63) as usize] as char);
-            out.push(TABLE[((n >> 12) & 63) as usize] as char);
-            out.push('=');
-            out.push('=');
-        } else if bytes.len() - i == 2 {
-            let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8);
-            out.push(TABLE[((n >> 18) & 63) as usize] as char);
-            out.push(TABLE[((n >> 12) & 63) as usize] as char);
-            out.push(TABLE[((n >> 6) & 63) as usize] as char);
-            out.push('=');
-        }
-        out
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(bytes)
     }
 
     fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
-        fn value(byte: u8) -> Result<u8, String> {
-            match byte {
-                b'A'..=b'Z' => Ok(byte - b'A'),
-                b'a'..=b'z' => Ok(byte - b'a' + 26),
-                b'0'..=b'9' => Ok(byte - b'0' + 52),
-                b'+' => Ok(62),
-                b'/' => Ok(63),
-                _ => Err("bad base64".into()),
-            }
-        }
-        let bytes = text.as_bytes();
-        if !bytes.len().is_multiple_of(4) {
-            return Err("bad base64 length".into());
-        }
-        let mut out = Vec::new();
-        for chunk in bytes.chunks(4) {
-            let pad = chunk.iter().filter(|byte| **byte == b'=').count();
-            let mut n = 0u32;
-            for (i, byte) in chunk.iter().enumerate() {
-                if *byte == b'=' {
-                    continue;
-                }
-                n |= (value(*byte)? as u32) << (18 - 6 * i);
-            }
-            out.push((n >> 16) as u8);
-            if pad < 2 {
-                out.push((n >> 8) as u8);
-            }
-            if pad < 1 {
-                out.push(n as u8);
-            }
-        }
-        Ok(out)
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .map_err(|_| "bad base64".to_string())
     }
 }

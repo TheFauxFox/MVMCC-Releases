@@ -7,6 +7,7 @@
 //! ids and the command argument parsers come from each protocol's data; the differences
 //! are spelled out in [`Quirks`].
 
+mod board;
 mod commands;
 mod incoming;
 mod motion;
@@ -21,13 +22,13 @@ use mvmcc_chat::{parse_lang, spans_to_plain, with_english, LangTable, Span};
 use mvmcc_common::capture::Capture;
 use mvmcc_common::services::{fetch_profile, fetch_profile_v1, post_join, undashed, Profile};
 use mvmcc_common::{
-    offline_uuid, send_status, ChatMode, ChatSource, ClientSettings, Command, Event, Fault, Join,
-    Link, SessionError,
+    offline_uuid, send_status, BossBars, ChatMode, ChatSource, ClientSettings, Command, Event,
+    Fault, Join, Link, Scoreboard, SessionError,
 };
 use mvmcc_data::{protocol, Direction, State};
 use mvmcc_proto::{
     minecraft_hex_digest, random_bytes_16, rsa_pkcs1_encrypt, AesCfb8Decrypt, AesCfb8Encrypt,
-    Compression, Frame, PlayerKey, Reader, Writer,
+    Compression, Frame, PlayerKey, ProtoError, Reader, Writer,
 };
 use tokio::sync::mpsc;
 
@@ -144,6 +145,8 @@ struct Conn {
     op_level: u8,
     seen_chat: SeenChat,
     players: TabList,
+    board: Scoreboard,
+    bars: BossBars,
     motion: Motion,
     dead: bool,
     settings: ClientSettings,
@@ -231,6 +234,8 @@ pub async fn run(join: Join, version: i32) -> Result<(), SessionError> {
         op_level: 0,
         seen_chat: SeenChat::default(),
         players: TabList::default(),
+        board: Scoreboard::default(),
+        bars: BossBars::default(),
         motion: Motion::new(),
         dead: false,
         settings: ClientSettings::default(),
@@ -441,7 +446,11 @@ impl Conn {
                 if let Some(spans) =
                     with_english(english(self.version), || packets::title_text(body))
                 {
-                    self.show(ChatLine::system(spans)).await;
+                    if packets::chat_overlay(body, self.version) {
+                        self.show_overlay(spans).await;
+                    } else {
+                        self.show(ChatLine::system(spans)).await;
+                    }
                 }
             }
             "minecraft:player_chat" => {
@@ -491,6 +500,30 @@ impl Conn {
                     }
                 }
             }
+            "minecraft:boss_event" => {
+                let decoded =
+                    with_english(english(self.version), || board::boss(&mut self.bars, body));
+                self.on_board(decoded).await;
+            }
+            "minecraft:set_objective" => {
+                let decoded = with_english(english(self.version), || {
+                    board::objective(&mut self.board, body)
+                });
+                self.on_board(decoded).await;
+            }
+            "minecraft:set_display_objective" => {
+                let decoded = board::display(&mut self.board, body);
+                self.on_board(decoded).await;
+            }
+            "minecraft:set_score" => {
+                let decoded = board::score(&mut self.board, body);
+                self.on_board(decoded).await;
+            }
+            "minecraft:set_player_team" => {
+                let decoded =
+                    with_english(english(self.version), || board::team(&mut self.board, body));
+                self.on_board(decoded).await;
+            }
             "minecraft:player_position" => {
                 let (confirm, position) = self.motion.teleport(body)?;
                 self.send("minecraft:accept_teleportation", confirm).await?;
@@ -513,6 +546,13 @@ impl Conn {
             }
             "minecraft:set_health" => self.health(body).await,
             "minecraft:ping" => self.send("minecraft:pong", body.to_vec()).await?,
+            "minecraft:set_action_bar_text" => {
+                if let Some(spans) =
+                    with_english(english(self.version), || packets::title_text(body))
+                {
+                    self.show_overlay(spans).await;
+                }
+            }
             "minecraft:set_title_text" | "minecraft:set_subtitle_text" => {
                 let table = english(self.version);
                 if let Some(spans) = with_english(table, || packets::title_text(body)) {
@@ -565,6 +605,9 @@ impl Conn {
         self.motion.game_mode = i32::from(mode & 0x07);
         self.dead = false;
         self.players = TabList::default();
+        self.board.clear();
+        self.bars.clear();
+        self.publish_board().await;
         self.commands = None;
         self.entity_id = Some(entity);
         self.op_level = 0;
@@ -615,6 +658,34 @@ impl Conn {
     async fn send_settings(&mut self) -> Result<(), SessionError> {
         let body = packets::client_settings(&self.settings);
         self.send("minecraft:client_information", body).await
+    }
+
+    async fn on_board(&mut self, result: Result<(), ProtoError>) {
+        match result {
+            Ok(()) => self.publish_board().await,
+            Err(err) => log::debug!("unreadable scoreboard packet: {err}"),
+        }
+    }
+
+    async fn publish_board(&mut self) {
+        let frame = self.link.frame;
+        if let Some(sidebar) = self.board.update() {
+            self.emit(Event::Sidebar { sidebar, frame }).await;
+        }
+        if let Some(bars) = self.bars.update() {
+            self.emit(Event::BossBars { bars, frame }).await;
+        }
+    }
+
+    async fn show_overlay(&mut self, spans: Vec<Span>) {
+        let plain = spans_to_plain(&spans);
+        let frame = self.link.frame;
+        self.emit(Event::Overlay {
+            plain,
+            spans,
+            frame,
+        })
+        .await;
     }
 
     async fn show(&mut self, line: ChatLine) {

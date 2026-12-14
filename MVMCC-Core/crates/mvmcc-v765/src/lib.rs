@@ -36,6 +36,8 @@ pub(crate) struct Quirks {
     pub json_text: bool,
     /// From 1.20.3 a resource pack has an id, and an answer for having downloaded it.
     pub pack_id: bool,
+    /// From 1.20.3 a score is its own packet (and can be reset), with a number format.
+    pub score_formats: bool,
 }
 
 impl Quirks {
@@ -43,6 +45,7 @@ impl Quirks {
         Self {
             json_text: version < 765,
             pack_id: version >= 765,
+            score_formats: version >= 765,
         }
     }
 }

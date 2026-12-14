@@ -202,6 +202,53 @@ async fn serve(listener: TcpListener) -> Vec<String> {
         w.uuid(&[2; 16]);
     });
     s.send("minecraft:player_info", &left).await;
+    // The sidebar: an objective, a team that decorates one name, and two scores.
+    s.send(
+        "minecraft:set_objective",
+        &body(|w| {
+            w.string("side");
+            w.u8(0);
+            w.string("\u{a7}eStats");
+            w.string("integer");
+        }),
+    )
+    .await;
+    s.send(
+        "minecraft:set_display_objective",
+        &body(|w| {
+            w.u8(1);
+            w.string("side");
+        }),
+    )
+    .await;
+    s.send(
+        "minecraft:set_player_team",
+        &body(|w| {
+            w.string("t1");
+            w.u8(0);
+            w.string("t1");
+            w.string("\u{a7}aKills: ");
+            w.string("");
+            w.u8(0);
+            w.string("always");
+            w.u8(0);
+            w.varint(1);
+            w.string("Steve");
+        }),
+    )
+    .await;
+    for (owner, value) in [("Steve", 3), ("Alex", 5)] {
+        s.send(
+            "minecraft:set_score",
+            &body(|w| {
+                w.string(owner);
+                w.u8(0);
+                w.string("side");
+                w.varint(value);
+            }),
+        )
+        .await;
+    }
     s.chat("{\"text\":\"\u{a7}cSystem line\"}", 1).await;
     s.chat(
         r#"{"translate":"chat.type.text","with":[{"insertion":"Steve","text":"Steve"},"hi all"]}"#,

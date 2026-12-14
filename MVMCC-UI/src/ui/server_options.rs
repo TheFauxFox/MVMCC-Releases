@@ -50,6 +50,13 @@ pub fn view<'a>(app: &'a App, server: &'a SavedServer) -> Element<'a, Message> {
         ),
         hrule(),
         reconnect_row(server.auto_reconnect, Message::AutoReconnect),
+        hrule(),
+        setting(
+            "Keep a chat log",
+            "Write this server's chat to a file in the logs folder.",
+            toggle(!server.no_log, Message::LogChat),
+            None,
+        ),
         hrule()
     ];
     // The rest is set for each account separately.

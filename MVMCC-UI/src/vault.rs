@@ -64,24 +64,33 @@ fn entry_user() -> String {
 
 fn load_or_create(entry: &keyring::Entry) -> Result<Key, String> {
     match entry.get_password() {
-        Ok(text) => {
-            let bytes = STANDARD
-                .decode(text.trim())
-                .map_err(|_| "the stored account key is damaged".to_string())?;
-            let bytes: [u8; 32] = bytes
-                .try_into()
-                .map_err(|_| "the stored account key is damaged".to_string())?;
-            Ok(Key(bytes))
-        }
-        Err(keyring::Error::NoEntry) => {
-            let key = Key::generate();
-            entry
-                .set_password(&STANDARD.encode(key.0))
-                .map_err(store_error)?;
-            Ok(key)
-        }
+        Ok(text) => match parse_key(&text) {
+            Ok(key) => Ok(key),
+            // Nothing sealed under a damaged key can be opened anyway: start a new one, and
+            // the accounts sign in again.
+            Err(_) => {
+                log::warn!("the stored account key is damaged; making a new one");
+                create(entry)
+            }
+        },
+        Err(keyring::Error::NoEntry) => create(entry),
         Err(err) => Err(store_error(err)),
     }
+}
+
+fn create(entry: &keyring::Entry) -> Result<Key, String> {
+    let key = Key::generate();
+    entry
+        .set_password(&STANDARD.encode(key.0))
+        .map_err(store_error)?;
+    Ok(key)
+}
+
+fn parse_key(text: &str) -> Result<Key, String> {
+    let damaged = || "the stored account key is damaged".to_string();
+    let bytes = STANDARD.decode(text.trim()).map_err(|_| damaged())?;
+    let bytes: [u8; 32] = bytes.try_into().map_err(|_| damaged())?;
+    Ok(Key(bytes))
 }
 
 fn store_error(err: keyring::Error) -> String {
@@ -125,6 +134,15 @@ pub fn open(key: &Key, sealed: &[u8], context: &[u8]) -> Result<Vec<u8>, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_stored_key_is_refused_and_a_good_one_is_read() {
+        let key = Key::generate();
+        assert_eq!(parse_key(&STANDARD.encode(key.0)).unwrap().0, key.0);
+        assert!(parse_key("not base64 !").is_err());
+        assert!(parse_key(&STANDARD.encode([1u8; 16])).is_err());
+        assert!(parse_key("").is_err());
+    }
 
     #[test]
     fn seal_round_trips() {

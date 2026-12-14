@@ -60,8 +60,11 @@ impl<'a> Reader<'a> {
 
     pub fn byte_array(&mut self, max: usize) -> Result<Vec<u8>, ProtoError> {
         let len = self.varint()?;
-        if len < 0 || len as usize > max {
+        if len < 0 {
             return Err(ProtoError::NegativeLength);
+        }
+        if len as usize > max {
+            return Err(ProtoError::TooLong);
         }
         Ok(self.bytes(len as usize)?.to_vec())
     }
@@ -84,9 +87,9 @@ impl<'a> Reader<'a> {
             return Err(ProtoError::NegativeLength);
         }
         let bytes = self.bytes(len as usize)?;
-        let text = std::str::from_utf8(bytes).map_err(|_| ProtoError::BadNbtString)?;
+        let text = std::str::from_utf8(bytes).map_err(|_| ProtoError::BadUtf8)?;
         if text.chars().count() > max_chars {
-            return Err(ProtoError::BadNbtString);
+            return Err(ProtoError::TooLong);
         }
         Ok(text.to_string())
     }
@@ -173,6 +176,24 @@ impl Default for Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_say_what_was_wrong() {
+        // 5 bytes where at most 4 are allowed, a string over its limit, and bad UTF-8.
+        assert_eq!(
+            Reader::new(&[5, 1, 2, 3, 4, 5]).byte_array(4),
+            Err(ProtoError::TooLong)
+        );
+        assert_eq!(
+            Reader::new(&[0xFF, 0xFF, 0xFF, 0xFF, 0x0F]).byte_array(4),
+            Err(ProtoError::NegativeLength)
+        );
+        assert_eq!(
+            Reader::new(&[3, b'a', b'b', b'c']).string(2),
+            Err(ProtoError::TooLong)
+        );
+        assert_eq!(Reader::new(&[1, 0xFF]).string(8), Err(ProtoError::BadUtf8));
+    }
 
     #[test]
     fn string_and_uuid_roundtrip() {

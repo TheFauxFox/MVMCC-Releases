@@ -14,10 +14,11 @@ use mvmcc_auth::{
     LiveHttp, minecraft_login, poll_device_code, refresh_microsoft, request_device_code,
 };
 use mvmcc_core::{
-    ChatSource, ClientSettings, ErrorKind, Event, Handle, Span, connect_account, connect_offline,
-    query_status,
+    BossBar, ChatSource, ClientSettings, ErrorKind, Event, Handle, Sidebar, Span, connect_account,
+    connect_offline, query_status,
 };
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::chat::Incoming;
@@ -131,6 +132,12 @@ pub struct ListedPlayer {
 pub enum TabEvent {
     Status(String),
     Chat(Incoming),
+    /// The action bar; empty clears it.
+    Overlay(Vec<Span>),
+    /// The boss bars showing; empty when none.
+    BossBars(Vec<BossBar>),
+    /// The scoreboard objective in the sidebar slot, if any.
+    Sidebar(Option<Sidebar>),
     /// Listed tab-list players, sorted by name.
     Players(Vec<ListedPlayer>),
     /// We died; the death screen's text (may be empty).
@@ -192,9 +199,22 @@ pub enum LinkEvent {
     },
 }
 
-pub fn start() -> (UnboundedSender<LinkCmd>, mpsc::UnboundedReceiver<LinkEvent>) {
+/// How many tab events may be on their way to the window at once. A server that floods
+/// chat then slows its own connection instead of growing memory.
+const IN_FLIGHT: usize = 1024;
+
+/// One permit per tab event not yet taken by the window; it adds one back after each.
+pub type Credit = Arc<Semaphore>;
+
+pub fn start() -> (
+    UnboundedSender<LinkCmd>,
+    mpsc::UnboundedReceiver<LinkEvent>,
+    Credit,
+) {
     let (cmd_tx, cmd_rx) = unbounded_channel();
     let (event_tx, event_rx) = mpsc::unbounded();
+    let credit: Credit = Arc::new(Semaphore::new(IN_FLIGHT));
+    let driver_credit = credit.clone();
     thread::Builder::new()
         .name("mvmcc-core".into())
         .spawn(move || {
@@ -202,10 +222,18 @@ pub fn start() -> (UnboundedSender<LinkCmd>, mpsc::UnboundedReceiver<LinkEvent>)
                 .enable_all()
                 .build()
                 .expect("core runtime");
-            runtime.block_on(drive(cmd_rx, event_tx));
+            runtime.block_on(drive(cmd_rx, event_tx, driver_credit));
         })
         .expect("core thread");
-    (cmd_tx, event_rx)
+    (cmd_tx, event_rx, credit)
+}
+
+/// Sends a tab event, waiting while `IN_FLIGHT` are already unread.
+async fn send_tab(out: &Out, credit: &Credit, tab: TabId, event: TabEvent) {
+    if let Ok(permit) = credit.acquire().await {
+        permit.forget();
+    }
+    let _ = out.unbounded_send(LinkEvent::Tab(tab, event));
 }
 
 type Out = mpsc::UnboundedSender<LinkEvent>;
@@ -218,22 +246,18 @@ enum Merged {
     Failed(TabId, u64, ErrorKind, String),
 }
 
-async fn drive(mut cmds: UnboundedReceiver<LinkCmd>, out: Out) {
+async fn drive(mut cmds: UnboundedReceiver<LinkCmd>, out: Out, credit: Credit) {
     let mut sessions: HashMap<TabId, (u64, Handle)> = HashMap::new();
     // The newest connection attempt per tab. Anything older is stale and dropped.
     let mut attempt: HashMap<TabId, u64> = HashMap::new();
     let mut next_attempt = 0u64;
-    let (merged_tx, mut merged) = unbounded_channel::<Merged>();
+    let (merged_tx, mut merged) = tokio::sync::mpsc::channel::<Merged>(IN_FLIGHT);
     let sign_in = Arc::new(AtomicU64::new(0));
     let language = Arc::new(AtomicU64::new(0));
     // The chat language doubles as the locale servers see, so plugins that translate
     // per player answer in it too.
     let mut settings = client_settings(None);
-    let http = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .user_agent(concat!("MVMCC/", env!("CARGO_PKG_VERSION")))
-        .build()
-    {
+    let http = match crate::http::client(Duration::from_secs(10)) {
         Ok(client) => Some(client),
         Err(err) => {
             log::warn!("http client: {err}");
@@ -264,18 +288,18 @@ async fn drive(mut cmds: UnboundedReceiver<LinkCmd>, out: Out) {
                                     // Queued before login finishes, so the first
                                     // client_information already carries it.
                                     let _ = handle.set_client_settings(settings).await;
-                                    if merged_tx.send(Merged::Ready(tab, this, handle)).is_err() {
+                                    if merged_tx.send(Merged::Ready(tab, this, handle)).await.is_err() {
                                         return;
                                     }
                                     while let Some(event) = events.recv().await {
-                                        if merged_tx.send(Merged::Event(tab, this, Some(event))).is_err() {
+                                        if merged_tx.send(Merged::Event(tab, this, Some(event))).await.is_err() {
                                             return;
                                         }
                                     }
-                                    let _ = merged_tx.send(Merged::Event(tab, this, None));
+                                    let _ = merged_tx.send(Merged::Event(tab, this, None)).await;
                                 }
                                 Err((kind, err)) => {
-                                    let _ = merged_tx.send(Merged::Failed(tab, this, kind, err));
+                                    let _ = merged_tx.send(Merged::Failed(tab, this, kind, err)).await;
                                 }
                             }
                         });
@@ -425,14 +449,21 @@ async fn drive(mut cmds: UnboundedReceiver<LinkCmd>, out: Out) {
                                 chat_type,
                                 target,
                                 ..
-                            }) => TabEvent::Chat(Incoming {
-                                spans,
-                                from_player: source == ChatSource::Player,
-                                sender,
-                                content,
-                                chat_type,
-                                target,
-                            }),
+                            }) => TabEvent::Chat(
+                                Incoming {
+                                    spans,
+                                    from_player: source == ChatSource::Player,
+                                    sender,
+                                    content,
+                                    chat_type,
+                                    target,
+                                }
+                                .capped()
+                                .linked(),
+                            ),
+                            Some(Event::Overlay { spans, .. }) => TabEvent::Overlay(spans),
+                            Some(Event::BossBars { bars, .. }) => TabEvent::BossBars(bars),
+                            Some(Event::Sidebar { sidebar, .. }) => TabEvent::Sidebar(sidebar),
                             Some(Event::Players { players, .. }) => TabEvent::Players(
                                 players
                                     .into_iter()
@@ -484,7 +515,7 @@ async fn drive(mut cmds: UnboundedReceiver<LinkCmd>, out: Out) {
                                 }
                             }
                         };
-                        let _ = out.unbounded_send(LinkEvent::Tab(tab, event));
+                        send_tab(&out, &credit, tab, event).await;
                     }
                 }
             }
@@ -522,7 +553,10 @@ async fn fresh_account(account: &Account) -> Result<Value, String> {
             "could not read the saved sign-in for {}: {err}",
             account.name
         );
-        format!("{} is not signed in on this computer", account.name)
+        format!(
+            "{} is not signed in on this computer. Sign in again from the account menu",
+            account.name
+        )
     })?;
     let age = store::unix_now().saturating_sub(saved["refreshed_at"].as_u64().unwrap_or(0));
     if age < REFRESH_AFTER_SECS {
@@ -626,7 +660,8 @@ pub fn parse_status(text: &str) -> Result<ServerInfo, String> {
             base64::engine::general_purpose::STANDARD
                 .decode(b64.replace(['\n', '\r'], ""))
                 .ok()
-        });
+        })
+        .filter(|png| is_64_png(png));
     Ok(ServerInfo {
         motd: strip_legacy(&motd).trim().to_string(),
         version: value["version"]["name"].as_str().unwrap_or("").to_string(),
@@ -637,6 +672,16 @@ pub fn parse_status(text: &str) -> Result<ServerInfo, String> {
         incompatible: mvmcc_core::server_version(text)
             .and_then(|version| mvmcc_core::check_version(&version).err()),
     })
+}
+
+/// Whether `bytes` start as a 64x64 PNG, the only favicon vanilla accepts. Anything else
+/// is never handed to the image decoder.
+fn is_64_png(bytes: &[u8]) -> bool {
+    bytes.len() >= 24
+        && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        && &bytes[12..16] == b"IHDR"
+        && bytes[16..20] == 64u32.to_be_bytes()
+        && bytes[20..24] == 64u32.to_be_bytes()
 }
 
 /// Removes `§x` formatting codes.
@@ -739,17 +784,40 @@ mod tests {
         let info = parse_status(
             r#"{"version":{"name":"Paper 26.3","protocol":777},"players":{"online":3,"max":20},
                 "description":{"text":"§aHello ","extra":[{"text":"world"}]},
-                "favicon":"data:image/png;base64,iVBORw0K"}"#,
+                "favicon":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABA"}"#,
         )
         .unwrap();
         assert_eq!(info.version, "Paper 26.3");
         assert_eq!(info.incompatible, None);
         assert_eq!((info.online, info.max), (3, 20));
         assert_eq!(info.motd, "Hello world");
-        assert_eq!(
-            info.favicon.as_deref(),
-            Some(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A][..])
-        );
+        assert_eq!(info.favicon.as_deref(), Some(&png_header(64, 64)[..]));
+    }
+
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend(13u32.to_be_bytes());
+        bytes.extend(b"IHDR");
+        bytes.extend(width.to_be_bytes());
+        bytes.extend(height.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn only_a_64_by_64_png_is_kept_as_a_favicon() {
+        use base64::Engine;
+        let favicon = |bytes: &[u8]| {
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+            parse_status(&format!(r#"{{"favicon":"data:image/png;base64,{data}"}}"#))
+                .unwrap()
+                .favicon
+        };
+        assert!(favicon(&png_header(64, 64)).is_some());
+        assert!(favicon(&png_header(65, 64)).is_none());
+        assert!(favicon(&png_header(4096, 4096)).is_none());
+        assert!(favicon(b"GIF89a\x40\x00\x40\x00 not a png at all").is_none());
+        assert!(favicon(&png_header(64, 64)[..20]).is_none());
+        assert!(favicon(b"").is_none());
     }
 
     #[test]
@@ -791,5 +859,23 @@ mod tests {
             "a521fdba-1d6c-3812-b364-41fd7df928ca"
         );
         assert_eq!(store::hex(&[0xab; 16]).len(), 32);
+    }
+
+    #[tokio::test]
+    async fn a_flood_of_tab_events_waits_for_the_window() {
+        let (out, mut events) = mpsc::unbounded();
+        let credit: Credit = Arc::new(Semaphore::new(2));
+        let send = |n: u64| send_tab(&out, &credit, n, TabEvent::Respawned);
+        send(1).await;
+        send(2).await;
+        let third = tokio::time::timeout(Duration::from_millis(100), send(3)).await;
+        assert!(third.is_err(), "the third must wait");
+        credit.add_permits(1);
+        send(3).await;
+        let mut seen = 0;
+        while events.try_recv().is_ok() {
+            seen += 1;
+        }
+        assert_eq!(seen, 3);
     }
 }

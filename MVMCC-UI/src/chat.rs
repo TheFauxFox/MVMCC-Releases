@@ -4,8 +4,8 @@ use iced::Color;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use mvmcc_chat::{Span, spans_to_plain};
-use mvmcc_core::{Backoff, ChatSender, STABLE_AFTER};
+use mvmcc_chat::{Click, Span, spans_to_plain};
+use mvmcc_core::{Backoff, BossBar, ChatSender, STABLE_AFTER, Sidebar};
 use std::time::Instant;
 
 use crate::chatlog;
@@ -80,6 +80,10 @@ pub enum Kind {
     Problem(Problem),
 }
 
+/// Characters kept of one incoming line. Core allows a line 256 KiB; 10,000 of those
+/// would be gigabytes in a tab and in the chat log. Real chat is a few hundred.
+pub const MAX_LINE_CHARS: usize = 4096;
+
 /// A chat line as Core delivered it.
 #[derive(Debug, Clone, Default)]
 pub struct Incoming {
@@ -96,6 +100,112 @@ pub struct Incoming {
     pub target: Option<String>,
 }
 
+impl Incoming {
+    /// The line cut to `MAX_LINE_CHARS` and ended with a mark, if it was longer.
+    pub fn capped(mut self) -> Self {
+        let mut left = MAX_LINE_CHARS;
+        let mut keep = 0;
+        for span in &mut self.spans {
+            keep += 1;
+            let count = span.text.chars().count();
+            if count > left {
+                let end = span
+                    .text
+                    .char_indices()
+                    .nth(left)
+                    .map_or(span.text.len(), |(i, _)| i);
+                span.text.truncate(end);
+                self.spans.truncate(keep);
+                self.spans.push(Span {
+                    text: " [cut: line too long]".into(),
+                    ..Span::default()
+                });
+                self.content = None;
+                return self;
+            }
+            left -= count;
+        }
+        self
+    }
+}
+
+impl Incoming {
+    /// Plain-text http(s) addresses made clickable; spans that already click are left alone.
+    pub fn linked(mut self) -> Self {
+        let mut out = Vec::with_capacity(self.spans.len());
+        for span in self.spans {
+            if span.click.is_some() || !span.text.contains("http") {
+                out.push(span);
+                continue;
+            }
+            let mut rest = span.text.as_str();
+            while let Some((start, end)) = find_url(rest) {
+                if start > 0 {
+                    out.push(Span {
+                        text: rest[..start].to_string(),
+                        ..span.clone()
+                    });
+                }
+                out.push(Span {
+                    text: rest[start..end].to_string(),
+                    underlined: true,
+                    click: Some(Click::OpenUrl(rest[start..end].to_string())),
+                    ..span.clone()
+                });
+                rest = &rest[end..];
+            }
+            if !rest.is_empty() {
+                out.push(Span {
+                    text: rest.to_string(),
+                    ..span.clone()
+                });
+            }
+        }
+        self.spans = out;
+        self
+    }
+}
+
+/// The first `http://` or `https://` address in `text`, without the punctuation that
+/// usually follows one in a sentence.
+fn find_url(text: &str) -> Option<(usize, usize)> {
+    let start = ["https://", "http://"]
+        .iter()
+        .filter_map(|scheme| {
+            text.match_indices(scheme)
+                .find(|(i, _)| {
+                    text[..*i]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| !c.is_alphanumeric())
+                })
+                .map(|(i, _)| i)
+        })
+        .min()?;
+    let len = text[start..]
+        .find(|c: char| c.is_whitespace() || c.is_control())
+        .unwrap_or(text.len() - start);
+    let mut end = start + len;
+    while let Some(c) = text[start..end].chars().next_back() {
+        let unmatched_close = match c {
+            ')' => text[start..end].matches('(').count() < text[start..end].matches(')').count(),
+            ']' => text[start..end].matches('[').count() < text[start..end].matches(']').count(),
+            _ => false,
+        };
+        if matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | '>') || unmatched_close {
+            end -= c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let scheme = if text[start..].starts_with("https://") {
+        8
+    } else {
+        7
+    };
+    (end > start + scheme).then_some((start, end))
+}
+
 /// Vanilla's private-message chat types: `/msg` to us, and the echo of ours.
 pub const WHISPER_IN: &str = "minecraft:msg_command_incoming";
 pub const WHISPER_OUT: &str = "minecraft:msg_command_outgoing";
@@ -103,7 +213,11 @@ const WHISPER_TYPES: [&str; 2] = [WHISPER_IN, WHISPER_OUT];
 
 /// What may end the nick part of a line, after the sender's name: `Faux: hi`,
 /// `<Faux> hi`, `[Rank] Faux [Suffix] » hi`, `Faux | hi`.
-const SEPARATORS: [&str; 7] = [": ", "> ", "» ", "| ", " - ", "→ ", "› "];
+const SEPARATORS: [&str; 11] = [
+    ": ", "> ", "» ", "| ", " - ", "→ ", "› ", "➤ ", "➜ ", "▶ ", "❯ ",
+];
+/// The separators that mark a message as begun (`|` and the rest also divide rank tags).
+const SPEECH: [&str; 3] = [": ", "> ", "» "];
 /// How far past the name a separator may be (a suffix tag fits, a sentence doesn't).
 const MAX_SUFFIX: usize = 40;
 /// How far into the line the name may start (a rank prefix fits).
@@ -115,8 +229,10 @@ impl Kind {
     /// 1. A player message whose format places the message after a prefix: split there.
     ///    This covers any rank/suffix layout the server builds into its chat format.
     /// 2. Otherwise (plugins that send the whole formatted line as the message, or
-    ///    server text): find the sender's name (for server text, a listed player's) and
-    ///    split at the first separator after it.
+    ///    server text): find the sender's name or a listed player's, by account name or
+    ///    tab-list display name, and split at the first separator after it. A plugin may
+    ///    send chat with no sender, or one that isn't in the line, so listed players
+    ///    count for player messages too.
     /// 3. Anything else stays a server line, shown whole.
     pub fn from_chat(msg: Incoming, players: &[ListedPlayer]) -> Self {
         let spans = msg.spans;
@@ -136,12 +252,14 @@ impl Kind {
             {
                 return kind;
             }
-            let candidates: Vec<&str> = msg
-                .sender
-                .iter()
-                .flat_map(|s| [s.name.as_str(), s.display.as_str()])
-                .collect();
-            if let Some(kind) = split_after_name(&spans, &plain, &candidates) {
+            let shown = shown_names(players);
+            let mut names = listed_names(players, &shown);
+            if let Some(s) = &msg.sender {
+                for alias in [&s.name, &s.display] {
+                    names.push(Name::sender(alias, &s.name));
+                }
+            }
+            if let Some(kind) = split_after_name(&spans, &plain, &names) {
                 return kind;
             }
             if let Some((plain_name, name, body)) = split_player_chat(&spans, &plain) {
@@ -159,8 +277,9 @@ impl Kind {
         if let Some(prefix) = plain.strip_suffix(" left the game") {
             return Kind::Left(slice_spans(&spans, 0, prefix.len()));
         }
-        let listed: Vec<&str> = players.iter().map(|p| p.name.as_str()).collect();
-        split_after_name(&spans, &plain, &listed).unwrap_or(Kind::Server(spans))
+        let shown = shown_names(players);
+        split_after_name(&spans, &plain, &listed_names(players, &shown))
+            .unwrap_or(Kind::Server(spans))
     }
 }
 
@@ -229,43 +348,110 @@ fn split_at_content(
     })
 }
 
-/// Rule 2: the earliest whole-word occurrence of one of `names` near the start, then the
-/// first separator shortly after it.
-fn split_after_name(spans: &[Span], plain: &str, names: &[&str]) -> Option<Kind> {
-    let (start, name) = names
-        .iter()
-        .filter(|n| !n.is_empty())
-        .filter_map(|n| find_word(plain, n).map(|at| (at, *n)))
-        .filter(|(at, _)| *at <= MAX_PREFIX)
-        .min_by_key(|(at, _)| *at)?;
-    let after = start + name.len();
-    let window = &plain[after..];
-    let (offset, sep) = SEPARATORS
-        .iter()
-        .filter_map(|sep| window.find(sep).map(|at| (at, *sep)))
-        .filter(|(at, _)| *at <= MAX_SUFFIX)
-        .min_by_key(|(at, _)| *at)?;
-    let body_start = after + offset + sep.len();
-    let nick_end = after + offset + sep.trim_end().len();
-    if plain[body_start..].trim().is_empty() {
-        return None;
+/// A way a player may be written in a line.
+struct Name<'a> {
+    /// What to look for.
+    alias: &'a str,
+    /// The name the line is filed under (mentions and the ignore list go by it).
+    player: &'a str,
+    /// From the tab list, not the message's own sender.
+    listed: bool,
+}
+
+impl<'a> Name<'a> {
+    fn sender(alias: &'a str, player: &'a str) -> Self {
+        Name {
+            alias,
+            player,
+            listed: false,
+        }
     }
-    Some(Kind::Player {
-        plain_name: name.to_string(),
-        name: slice_spans(spans, 0, nick_end),
-        body: slice_spans(spans, body_start, plain.len()),
+}
+
+/// The tab-list display names as plain text, in the players' order.
+fn shown_names(players: &[ListedPlayer]) -> Vec<String> {
+    players.iter().map(|p| spans_to_plain(&p.spans)).collect()
+}
+
+fn listed_names<'a>(players: &'a [ListedPlayer], shown: &'a [String]) -> Vec<Name<'a>> {
+    players
+        .iter()
+        .zip(shown)
+        .flat_map(|(p, shown)| {
+            [p.name.as_str(), shown.as_str()].map(|alias| Name {
+                alias,
+                player: &p.name,
+                listed: true,
+            })
+        })
+        .collect()
+}
+
+/// Rule 2: the earliest whole-word occurrence of one of `names` near the start that has a
+/// separator shortly after it; the line splits there.
+fn split_after_name(spans: &[Span], plain: &str, names: &[Name]) -> Option<Kind> {
+    let mut found: Vec<(usize, usize, &Name)> = names
+        .iter()
+        .filter_map(|n| find_name(plain, n.alias).map(|at| (at.start, at.end, n)))
+        // A listed player named after a message has started is being talked about,
+        // not talking.
+        .filter(|(start, _, n)| {
+            let before = &plain[..*start];
+            *start <= MAX_PREFIX && !(n.listed && SPEECH.iter().any(|s| before.contains(s)))
+        })
+        .collect();
+    // At the same place the sender's own entry wins, then the longer match.
+    found.sort_by_key(|(start, end, n)| (*start, n.listed, std::cmp::Reverse(*end)));
+    found.into_iter().find_map(|(_, after, name)| {
+        let window = &plain[after..];
+        let (offset, sep) = SEPARATORS
+            .iter()
+            .filter_map(|sep| window.find(sep).map(|at| (at, *sep)))
+            .filter(|(at, _)| *at <= MAX_SUFFIX)
+            .min_by_key(|(at, _)| *at)?;
+        let body_start = after + offset + sep.len();
+        let nick_end = after + offset + sep.trim_end().len();
+        if plain[body_start..].trim().is_empty() {
+            return None;
+        }
+        Some(Kind::Player {
+            plain_name: name.player.to_string(),
+            name: slice_spans(spans, 0, nick_end),
+            body: slice_spans(spans, body_start, plain.len()),
+        })
     })
 }
 
-/// Byte offset of `word` in `text` (ASCII case-insensitive) where it isn't part of a
-/// longer name: the characters around it are not letters, digits or `_`.
-fn find_word(text: &str, word: &str) -> Option<usize> {
-    word_starts(text, word).next()
+/// Where `name` first appears in `text` as whole words. Its words may be spaced
+/// differently there: a format such as `{PREFIX} {NICKNAME}` doubles the space that a
+/// prefix already ends with.
+fn find_name(text: &str, name: &str) -> Option<Range<usize>> {
+    let mut words = name.split_whitespace();
+    let first = words.next()?;
+    let rest: Vec<&str> = words.collect();
+    word_starts(text, first).find_map(|start| {
+        let mut end = start + first.len();
+        for word in &rest {
+            let tail = &text[end..];
+            let next = tail.trim_start();
+            let head = next.get(..word.len())?;
+            if next.len() == tail.len() || !head.eq_ignore_ascii_case(word) {
+                return None;
+            }
+            end += tail.len() - next.len() + word.len();
+        }
+        let after = text[end..].chars().next();
+        (!after.is_some_and(is_name_char)).then_some(start..end)
+    })
 }
 
-/// Every whole-word occurrence of `word` in `text`, as in [`find_word`].
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Every occurrence of `word` in `text` (ASCII case-insensitive) where it isn't part of a
+/// longer name: the characters around it are not letters, digits or `_`.
 fn word_starts<'a>(text: &'a str, word: &str) -> impl Iterator<Item = usize> + 'a {
-    let is_name = |c: char| c.is_alphanumeric() || c == '_';
     // ASCII lowercasing keeps byte offsets, so they index `text` as well.
     let lower = text.to_ascii_lowercase();
     let needle = word.to_ascii_lowercase();
@@ -280,7 +466,7 @@ fn word_starts<'a>(text: &'a str, word: &str) -> impl Iterator<Item = usize> + '
             from = at + lower[at..].chars().next().map_or(1, char::len_utf8);
             let before = text[..at].chars().next_back();
             let after = text[end..].chars().next();
-            if !before.is_some_and(is_name) && !after.is_some_and(is_name) {
+            if !before.is_some_and(is_name_char) && !after.is_some_and(is_name_char) {
                 return Some(at);
             }
         }
@@ -364,7 +550,7 @@ fn slice_spans(spans: &[Span], start: usize, end: usize) -> Vec<Span> {
 pub struct Line {
     /// Tells lines apart within a tab; older ones are trimmed away.
     pub id: u64,
-    pub time: String,
+    pub at: chrono::NaiveTime,
     pub kind: Kind,
     /// Mention ranges in the body's text, highlighted when drawn.
     pub highlights: Vec<Range<usize>>,
@@ -403,6 +589,12 @@ pub struct Tab {
     pub dead: Option<Vec<Span>>,
     /// Health and food (each out of 20), as last reported by the server.
     pub vitals: Option<(f32, i32)>,
+    /// The server's action bar and when it arrived; shown above the chat box, never logged.
+    pub overlay: Option<(Vec<Span>, std::time::Instant)>,
+    /// The server's boss bars, in the order it added them.
+    pub bars: Vec<BossBar>,
+    /// The scoreboard objective the server shows at the side.
+    pub sidebar: Option<Sidebar>,
     /// Lines sent from this tab, for Up/Down.
     pub history: History,
     /// What the find box holds, while it is open: only lines containing it are shown.
@@ -417,6 +609,16 @@ pub struct Tab {
     pub ended: Option<Problem>,
     /// When this tab last showed a desktop notification, to keep bursts to one.
     pub notified_at: Option<Instant>,
+    /// No unread dot and no notification from this tab until unmuted (this run only).
+    pub muted: bool,
+    /// Id of the first line that came in after the tab was last in front, which the
+    /// log marks with "New messages".
+    pub divider: Option<u64>,
+    /// The next line from the background starts a new divider.
+    pub divider_armed: bool,
+    /// When lines went out lately, and lines waiting so a burst can't earn a spam kick.
+    pub sent_at: std::collections::VecDeque<Instant>,
+    pub outbox: std::collections::VecDeque<String>,
     /// When the tab reconnects by itself, while it's waiting to.
     pub retry_at: Option<Instant>,
     /// Reconnects tried since a session last held (the backoff's attempt count).
@@ -457,6 +659,15 @@ impl Tab {
         self.phase = Phase::Offline;
         self.dead = None;
         self.vitals = None;
+        self.overlay = None;
+        self.bars.clear();
+        self.sidebar = None;
+        self.sent_at.clear();
+        if !self.outbox.is_empty() {
+            let note = format!("{} queued line(s) were not sent.", self.outbox.len());
+            self.outbox.clear();
+            self.push(Kind::Note(note));
+        }
         self.players.clear();
         self.completion = None;
         self.suggesting = None;
@@ -539,7 +750,7 @@ impl Tab {
     pub fn push_marked(&mut self, kind: Kind, highlights: Vec<Range<usize>>, mention: bool) {
         self.lines.push(Line {
             id: self.lines.last().map_or(0, |line| line.id + 1),
-            time: chrono::Local::now().format("%H:%M").to_string(),
+            at: chrono::Local::now().time(),
             kind,
             highlights,
             mention,
@@ -557,6 +768,72 @@ impl Tab {
 #[allow(clippy::single_range_in_vec_init)] // one expected range reads clearer as [a..b]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_text_addresses_become_links_and_the_text_stays_the_same() {
+        let line = |text: &str| Incoming {
+            spans: vec![Span {
+                text: text.into(),
+                color: Some(0xff0000),
+                ..Span::default()
+            }],
+            target: None,
+            from_player: true,
+            sender: None,
+            content: Some(0..text.len()),
+            chat_type: None,
+        };
+        let text = "<Steve> see (https://example.com/a_(b)). and http://x.net, ok https:// no";
+        let linked = line(text).linked();
+        let plain: String = linked.spans.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(plain, text);
+        let urls: Vec<_> = linked
+            .spans
+            .iter()
+            .filter_map(|s| match &s.click {
+                Some(Click::OpenUrl(url)) => Some(url.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(urls, ["https://example.com/a_(b)", "http://x.net"]);
+        assert!(linked.spans.iter().all(|s| s.color == Some(0xff0000)));
+        assert_eq!(linked.content, Some(0..text.len()));
+
+        let mut already = line("go https://a.example/x");
+        already.spans[0].click = Some(Click::RunCommand("/x".into()));
+        assert_eq!(already.linked().spans.len(), 1);
+        assert_eq!(line("ahttps://nope.net").linked().spans.len(), 1);
+    }
+
+    #[test]
+    fn a_huge_line_is_cut_and_a_normal_one_is_not() {
+        let span = |text: String| Span {
+            text,
+            ..Default::default()
+        };
+        let line = |spans| Incoming {
+            spans,
+            content: Some(0..3),
+            ..Default::default()
+        };
+        let plain = |line: &Incoming| spans_to_plain(&line.spans);
+        let normal = line(vec![span("hello".into()), span(" world".into())]).capped();
+        assert_eq!(plain(&normal), "hello world");
+        assert_eq!(normal.content, Some(0..3));
+        // Spread over spans, in multi-byte characters: cut on a character boundary.
+        let big = line(vec![
+            span("\u{e9}".repeat(MAX_LINE_CHARS - 10)),
+            span("\u{e9}".repeat(1_000_000)),
+            span("never kept".into()),
+        ])
+        .capped();
+        let text = plain(&big);
+        assert!(text.starts_with('\u{e9}'));
+        assert!(text.ends_with("[cut: line too long]"));
+        assert!(text.chars().count() < MAX_LINE_CHARS + 30, "{}", text.len());
+        assert!(!text.contains("never"));
+        assert_eq!(big.content, None);
+    }
 
     #[test]
     fn the_log_draws_a_page_and_grows_only_near_the_top() {
@@ -755,6 +1032,55 @@ mod tests {
                 ),
                 "{line}"
             );
+        }
+    }
+
+    #[test]
+    fn player_messages_also_split_after_a_listed_name() {
+        let players = [listed("FauxDev"), listed("Alex")];
+        let line = "Member | FauxDev » :3";
+        // No sender, or one that isn't in the line: the tab list still places the split.
+        for incoming in [player(plain(line)), sent(line, "Server", None)] {
+            let kind = Kind::from_chat(incoming, &players);
+            assert!(
+                matches!(&kind, Kind::Player { plain_name, .. } if plain_name == "FauxDev"),
+                "{kind:?}"
+            );
+            assert_eq!(split(kind), pair("Member | FauxDev »", ":3"));
+        }
+    }
+
+    #[test]
+    fn display_names_match_however_they_are_spaced() {
+        // Paper + EssentialsX with a nickname: the line has two spaces after the prefix,
+        // the display name one, and the account name isn't in it.
+        let line = "Member |  Foxy : hello there";
+        let mut incoming = sent(line, "FauxDev", Some(line));
+        incoming.sender.as_mut().unwrap().display = "Member | Foxy".into();
+        let kind = Kind::from_chat(incoming, &[]);
+        assert!(matches!(&kind, Kind::Player { plain_name, .. } if plain_name == "FauxDev"));
+        assert_eq!(split(kind), pair("Member |  Foxy :", "hello there"));
+        // The same from the tab list, for server text.
+        let mut nicked = listed("FauxDev");
+        nicked.spans = plain("Member | Foxy");
+        let kind = Kind::from_chat(system(plain("Member | Foxy » hi")), &[nicked]);
+        assert!(matches!(&kind, Kind::Player { plain_name, .. } if plain_name == "FauxDev"));
+        assert_eq!(split(kind), pair("Member | Foxy »", "hi"));
+    }
+
+    #[test]
+    fn a_listed_name_inside_a_message_does_not_take_the_line() {
+        // The speaker goes by a nickname nothing tells us: the line stays whole.
+        for line in ["[Member] Foxy: hey Alex: look", "Member » Foxy » Alex | hi"] {
+            for incoming in [system(plain(line)), sent(line, "FauxDev", Some(line))] {
+                assert!(
+                    matches!(
+                        Kind::from_chat(incoming, &[listed("Alex")]),
+                        Kind::Server(_)
+                    ),
+                    "{line}"
+                );
+            }
         }
     }
 

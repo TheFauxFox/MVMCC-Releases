@@ -205,3 +205,16 @@ impl Conn {
         out.into_vec()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_over_the_limit_is_refused_whether_chat_or_command() {
+        assert!(!too_long(&"a".repeat(MAX_CHAT)));
+        assert!(too_long(&"a".repeat(MAX_CHAT + 1)));
+        assert!(too_long(&format!("/{}", "a".repeat(MAX_CHAT))));
+        assert!(!too_long("/list"));
+    }
+}

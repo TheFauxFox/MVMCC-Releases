@@ -36,21 +36,40 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .padding([8, 16]);
 
     let body: Element<'_, Message> = match app.settings_tab {
-        SettingsTab::General => column![
-            theme_row(app),
-            hrule(),
-            language(app),
-            hrule(),
-            font_row(app),
-            hrule(),
-            compact(app),
-            hrule(),
-            notifications(app),
-            hrule(),
-            updates(app),
-            hrule(),
-        ]
-        .into(),
+        SettingsTab::General => {
+            let mut general = column![
+                theme_row(app),
+                hrule(),
+                language(app),
+                hrule(),
+                font_row(app),
+                hrule(),
+                compact(app),
+                hrule(),
+                scale(app),
+                hrule(),
+                clock(app),
+                hrule(),
+                log_keep(app),
+                hrule(),
+                notifications(app),
+                hrule(),
+                reopen(app),
+                hrule(),
+                backup(),
+                hrule(),
+                updates(app),
+                hrule(),
+            ];
+            if cfg!(windows) {
+                general = general
+                    .push(autostart(app))
+                    .push(hrule())
+                    .push(tray(app))
+                    .push(hrule());
+            }
+            scrollable(general).into()
+        }
         SettingsTab::ServerDefaults => scrollable(defaults(app)).into(),
     };
     container(column![header, hrule(), body])
@@ -103,6 +122,114 @@ fn compact(app: &App) -> Element<'_, Message> {
     )
 }
 
+fn scale(app: &App) -> Element<'_, Message> {
+    let current = (app.settings.scale() * 100.0).round() as u16;
+    let choices = [75u16, 100, 125, 150, 200].map(|pct| {
+        button(text(format!("{pct}%")).size(13))
+            .padding([4, 10])
+            .style(style::row_button(current == pct))
+            .on_press(Message::UiScale(pct))
+    });
+    setting(
+        "Interface size",
+        "Scales text and controls together.",
+        row(choices.map(Element::from)).spacing(4).into(),
+        None,
+    )
+}
+
+fn log_keep(app: &App) -> Element<'_, Message> {
+    let current = app.settings.log_keep_days;
+    let choices = [
+        (0u16, "Forever"),
+        (30, "30 days"),
+        (90, "90 days"),
+        (365, "1 year"),
+    ]
+    .map(|(days, label)| {
+        button(text(label).size(13))
+            .padding([4, 10])
+            .style(style::row_button(current == days))
+            .on_press(Message::LogKeep(days))
+    });
+    setting(
+        "Keep chat logs",
+        "Older chat log files are deleted when a choice is made and at start.",
+        row(choices.map(Element::from)).spacing(4).into(),
+        None,
+    )
+}
+
+fn backup() -> Element<'static, Message> {
+    let actions = row![
+        button(text("Export").size(13))
+            .padding([4, 10])
+            .style(style::secondary)
+            .on_press(Message::ExportSettings),
+        button(text("Import").size(13))
+            .padding([4, 10])
+            .style(style::secondary)
+            .on_press(Message::ImportSettings),
+    ]
+    .spacing(4);
+    setting(
+        "Back up settings",
+        "Export writes settings-export.json in the data folder (no accounts in it). To move \
+         settings to another computer, copy it to the same place there and press Import.",
+        actions.into(),
+        None,
+    )
+}
+
+fn autostart(app: &App) -> Element<'_, Message> {
+    setting(
+        "Start with Windows",
+        "Open MVMCC when you sign in to Windows.",
+        toggler(app.settings.start_with_windows)
+            .on_toggle(Message::StartWithWindows)
+            .size(20)
+            .into(),
+        None,
+    )
+}
+
+fn tray(app: &App) -> Element<'_, Message> {
+    setting(
+        "Tray icon",
+        "Keep an icon in the notification area. Closing the window then hides it instead of \
+         quitting; use Quit in the icon's menu to exit.",
+        toggler(app.settings.tray_icon)
+            .on_toggle(Message::TrayIcon)
+            .size(20)
+            .into(),
+        None,
+    )
+}
+
+fn reopen(app: &App) -> Element<'_, Message> {
+    setting(
+        "Reopen tabs at start",
+        "Join the servers that were open when MVMCC was last closed.",
+        toggler(!app.settings.no_reopen)
+            .on_toggle(Message::Reopen)
+            .size(20)
+            .into(),
+        None,
+    )
+}
+
+fn clock(app: &App) -> Element<'_, Message> {
+    setting(
+        "12-hour clock",
+        "Show chat times as 3:05 PM instead of 15:05.",
+        toggler(app.settings.clock_12h)
+            .on_toggle(Message::Clock12h)
+            .size(20)
+            .into(),
+        None,
+    )
+}
+
 fn updates(app: &App) -> Element<'_, Message> {
     let status = app.update_error.as_ref().map(|error| {
         text(format!("The last check failed: {error}"))
@@ -111,8 +238,9 @@ fn updates(app: &App) -> Element<'_, Message> {
             .into()
     });
     let about = text(format!(
-        "Look for a newer version at start and download it in the background. Nothing is installed until you press Restart to update. This is version {}.",
-        crate::update::CURRENT
+        "Look for a newer version at start and download it in the background. Nothing is installed until you press Restart to update. This is version {}{}.",
+        crate::update::CURRENT,
+        option_env!("MVMCC_COMMITS").map_or(String::new(), |commits| format!(" ({commits})")),
     ))
     .size(12)
     .color(style::colours().muted);

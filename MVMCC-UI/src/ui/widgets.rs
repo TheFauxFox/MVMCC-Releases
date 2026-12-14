@@ -6,7 +6,7 @@ use std::ops::Range;
 use iced::alignment::Horizontal;
 use iced::font::{Style as FontStyle, Weight};
 use iced::widget::text::Wrapping;
-use iced::widget::{center, column, container, image, rich_text, row, space, span, text};
+use iced::widget::{Column, center, column, container, image, rich_text, row, space, span, text};
 use iced::{Center, Color, Element, Fill, Font, Length};
 use mvmcc_chat::{Click, Span};
 
@@ -254,13 +254,31 @@ fn meter_fill(value: f32) -> f32 {
 
 /// A labelled bar with the number beside it. Health shows whole points, rounded up the
 /// way the hearts are.
-fn meter<'a>(label: &'a str, value: f32, colour: Color) -> Element<'a, Message> {
-    let fill = container(space().width(METER_WIDTH * meter_fill(value)).height(6))
-        .style(style::block(colour, 3.0));
-    let track = container(fill)
-        .width(METER_WIDTH)
-        .height(6)
-        .style(style::block(style::colours().rule, 3.0));
+fn meter<'a>(label: &'a str, value: f32, colour: Color, stretch: bool) -> Element<'a, Message> {
+    let track = if stretch {
+        let filled = (meter_fill(value) * 1000.0).round() as u16;
+        let mut bar = row![].height(6);
+        if filled > 0 {
+            bar = bar.push(
+                container(space().height(6))
+                    .width(Length::FillPortion(filled))
+                    .style(style::block(colour, 3.0)),
+            );
+        }
+        if filled < 1000 {
+            bar = bar.push(space().width(Length::FillPortion(1000 - filled)));
+        }
+        container(bar)
+            .width(Fill)
+            .style(style::block(style::colours().rule, 3.0))
+    } else {
+        let fill = container(space().width(METER_WIDTH * meter_fill(value)).height(6))
+            .style(style::block(colour, 3.0));
+        container(fill)
+            .width(METER_WIDTH)
+            .height(6)
+            .style(style::block(style::colours().rule, 3.0))
+    };
     row![
         text(label)
             .size(11)
@@ -284,13 +302,60 @@ fn meter<'a>(label: &'a str, value: f32, colour: Color) -> Element<'a, Message> 
 /// (in the chat box).
 pub fn vitals_view(tab: &Tab, stacked: bool) -> Option<Element<'_, Message>> {
     let (health, food) = tab.vitals.filter(|_| tab.phase == Phase::Online)?;
-    let health = meter("HEALTH", health, style::colours().danger);
-    let food = meter("FOOD", food as f32, style::colours().warning);
+    let health = meter("HEALTH", health, style::colours().danger, stacked);
+    let food = meter("FOOD", food as f32, style::colours().warning, stacked);
     Some(if stacked {
         column![health, food].spacing(6).into()
     } else {
         row![health, food].spacing(16).align_y(Center).into()
     })
+}
+
+/// The server's boss bars: a title over a bar filled to its health, centred above the chat.
+pub fn boss_bars(tab: &Tab) -> Option<Element<'_, Message>> {
+    if tab.bars.is_empty() {
+        return None;
+    }
+    let bars = Column::with_children(tab.bars.iter().map(|bar| {
+        let filled = (bar.health.clamp(0.0, 1.0) * 1000.0).round() as u16;
+        let mut track = row![].height(6);
+        if filled > 0 {
+            track = track.push(
+                container(space().height(6))
+                    .width(Length::FillPortion(filled))
+                    .style(style::block(theme::boss_colour(bar.color), 3.0)),
+            );
+        }
+        if filled < 1000 {
+            track = track.push(space().width(Length::FillPortion(1000 - filled)));
+        }
+        column![
+            container(styled_rich_text(
+                &bar.title,
+                12.0,
+                style::colours().text,
+                Font::DEFAULT,
+                Wrapping::None,
+            ))
+            .clip(true),
+            container(track)
+                .width(Fill)
+                .style(style::block(style::colours().rule, 3.0)),
+        ]
+        .spacing(3)
+        .width(360)
+        .into()
+    }))
+    .spacing(6)
+    .align_x(Center);
+    Some(
+        container(bars)
+            .padding([6, 14])
+            .width(Fill)
+            .center_x(Fill)
+            .style(style::pane)
+            .into(),
+    )
 }
 
 pub fn hrule<'a>() -> Element<'a, Message> {

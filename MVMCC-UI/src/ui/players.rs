@@ -11,14 +11,66 @@ use crate::app::Message;
 use crate::chat::{Phase, Tab};
 use crate::style::{self, BOLD};
 use crate::ui::widgets::{head, hrule, styled_rich_text, vitals_view};
+use mvmcc_core::Sidebar;
 
-const PLAYERS_WIDTH: f32 = 210.0;
+const DEFAULT_WIDTH: f32 = 210.0;
+pub const MIN_WIDTH: f32 = 140.0;
+pub const MAX_WIDTH: f32 = 700.0;
+
+pub fn width(settings: &crate::store::Settings) -> f32 {
+    match settings.players_width {
+        0 => DEFAULT_WIDTH,
+        w => f32::from(w).clamp(MIN_WIDTH, MAX_WIDTH),
+    }
+}
+
+/// The scoreboard objective the server shows at the side: its title, then each line with
+/// its score on the right.
+fn sidebar(side: &Sidebar) -> Element<'_, Message> {
+    let mut lines = Column::new().spacing(2).push(
+        container(styled_rich_text(
+            &side.title,
+            13.0,
+            style::colours().text,
+            BOLD,
+            Wrapping::None,
+        ))
+        .width(Fill)
+        .center_x(Fill)
+        .clip(true),
+    );
+    for line in &side.lines {
+        let mut entry = row![
+            container(styled_rich_text(
+                &line.spans,
+                12.0,
+                style::colours().text,
+                Font::DEFAULT,
+                Wrapping::None,
+            ))
+            .width(Fill)
+            .clip(true)
+        ]
+        .spacing(6);
+        if let Some(score) = &line.score {
+            entry = entry.push(
+                text(score.as_str())
+                    .size(12)
+                    .color(style::colours().danger)
+                    .wrapping(Wrapping::None),
+            );
+        }
+        lines = lines.push(entry);
+    }
+    lines.into()
+}
 
 pub fn view<'a>(
     tab: Option<&'a Tab>,
     ignored: &'a [String],
     skins: &HashMap<String, image::Handle>,
     compact: bool,
+    width: f32,
 ) -> Element<'a, Message> {
     let (head_size, gap) = if compact { (14.0, 1) } else { (18.0, 5) };
     let content: Element<_> = match tab {
@@ -100,9 +152,15 @@ pub fn view<'a>(
     if let Some(vitals) = tab.and_then(|t| vitals_view(t, true)) {
         pane = pane.push(hrule()).push(vitals);
     }
+    let pane: Element<'a, Message> = match tab.and_then(|t| t.sidebar.as_ref()) {
+        Some(side) => column![sidebar(side), hrule(), pane]
+            .spacing(if compact { 5 } else { 10 })
+            .into(),
+        None => pane.into(),
+    };
     container(pane)
         .padding(if compact { [6, 10] } else { [12, 12] })
-        .width(PLAYERS_WIDTH)
+        .width(width)
         .height(Fill)
         .style(style::pane)
         .into()

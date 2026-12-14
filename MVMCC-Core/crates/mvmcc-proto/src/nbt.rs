@@ -1,6 +1,9 @@
 use crate::ProtoError;
 
 const MAX_DEPTH: usize = 512;
+/// Values (list items and compound fields) one read may build. An `Nbt` is 32 bytes, so a
+/// one-byte list element costs 32 times its size in memory; this is about 32 MiB at most.
+const MAX_NODES: usize = 1 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Nbt {
@@ -21,6 +24,7 @@ pub enum Nbt {
 struct R<'a> {
     buf: &'a [u8],
     i: usize,
+    nodes: usize,
 }
 
 impl<'a> R<'a> {
@@ -67,7 +71,11 @@ impl<'a> R<'a> {
 
 /// Root tag with a name, as in classic NBT. Tag id 0 is an error here.
 pub fn read_named(buf: &[u8]) -> Result<((String, Nbt), usize), ProtoError> {
-    let mut r = R { buf, i: 0 };
+    let mut r = R {
+        buf,
+        i: 0,
+        nodes: 0,
+    };
     let tag = r.u8()?;
     if tag == 0 {
         return Err(ProtoError::BadNbtTag(0));
@@ -79,7 +87,11 @@ pub fn read_named(buf: &[u8]) -> Result<((String, Nbt), usize), ProtoError> {
 
 /// Root tag without a name. Used by network NBT on 1.20.2+.
 pub fn read_nameless(buf: &[u8]) -> Result<(Nbt, usize), ProtoError> {
-    let mut r = R { buf, i: 0 };
+    let mut r = R {
+        buf,
+        i: 0,
+        nodes: 0,
+    };
     let tag = r.u8()?;
     if tag == 0 {
         return Err(ProtoError::BadNbtTag(0));
@@ -91,6 +103,10 @@ pub fn read_nameless(buf: &[u8]) -> Result<(Nbt, usize), ProtoError> {
 fn read_payload(r: &mut R<'_>, tag: u8, depth: usize) -> Result<Nbt, ProtoError> {
     if depth > MAX_DEPTH {
         return Err(ProtoError::NbtTooDeep);
+    }
+    r.nodes += 1;
+    if r.nodes > MAX_NODES {
+        return Err(ProtoError::NbtTooLarge);
     }
     Ok(match tag {
         1 => Nbt::Byte(r.u8()? as i8),
@@ -187,18 +203,24 @@ fn decode_modified_utf8(bytes: &[u8]) -> Result<String, ProtoError> {
         } else if b0 & 0xF0 == 0xE0 {
             let b1 = *bytes.get(i + 1).ok_or(ProtoError::BadNbtString)?;
             let b2 = *bytes.get(i + 2).ok_or(ProtoError::BadNbtString)?;
-            if b0 == 0xED && (0xA0..=0xAF).contains(&b1) {
-                let b3 = *bytes.get(i + 3).ok_or(ProtoError::BadNbtString)?;
-                let b4 = *bytes.get(i + 4).ok_or(ProtoError::BadNbtString)?;
-                let b5 = *bytes.get(i + 5).ok_or(ProtoError::BadNbtString)?;
-                if b3 != 0xED || !(0xB0..=0xBF).contains(&b4) {
-                    return Err(ProtoError::BadNbtString);
+            if b0 == 0xED && b1 >= 0xA0 {
+                // A surrogate. A pair is one character; a lone one (a plugin cut a string
+                // through an emoji) is kept by Java and shows as U+FFFD here.
+                match (bytes.get(i + 3), bytes.get(i + 4), bytes.get(i + 5)) {
+                    (Some(0xED), Some(b4), Some(b5))
+                        if (0xA0..=0xAF).contains(&b1) && (0xB0..=0xBF).contains(b4) =>
+                    {
+                        let high = (u32::from(b1 & 0x0F) << 6) | u32::from(b2 & 0x3F);
+                        let low = (u32::from(b4 & 0x0F) << 6) | u32::from(b5 & 0x3F);
+                        let cp = 0x10000 + (high << 10) + low;
+                        out.push(char::from_u32(cp).ok_or(ProtoError::BadNbtString)?);
+                        i += 6;
+                    }
+                    _ => {
+                        out.push('\u{FFFD}');
+                        i += 3;
+                    }
                 }
-                let high = (u32::from(b1 & 0x0F) << 6) | u32::from(b2 & 0x3F);
-                let low = (u32::from(b4 & 0x0F) << 6) | u32::from(b5 & 0x3F);
-                let cp = 0x10000 + (high << 10) + low;
-                out.push(char::from_u32(cp).ok_or(ProtoError::BadNbtString)?);
-                i += 6;
             } else {
                 let cp = (u32::from(b0 & 0x0F) << 12)
                     | (u32::from(b1 & 0x3F) << 6)
@@ -244,6 +266,44 @@ mod tests {
         let (value, n) = read_nameless(&bytes).unwrap();
         assert_eq!(n, 2);
         assert_eq!(value, Nbt::Compound(vec![]));
+    }
+
+    fn string_tag(bytes: &[u8]) -> Result<Nbt, ProtoError> {
+        let mut tag = vec![0x08, 0x00, bytes.len() as u8];
+        tag.extend_from_slice(bytes);
+        read_nameless(&tag).map(|(value, _)| value)
+    }
+
+    #[test]
+    fn a_lone_surrogate_becomes_a_replacement_character() {
+        let text = |s: &str| Ok(Nbt::String(s.into()));
+        // A cut emoji: the high half alone, at the end and in the middle.
+        assert_eq!(string_tag(&[b'a', 0xED, 0xA0, 0xBD]), text("a\u{FFFD}"));
+        assert_eq!(string_tag(&[0xED, 0xA0, 0xBD, b'b']), text("\u{FFFD}b"));
+        // A low half alone, and a high half followed by something else.
+        assert_eq!(string_tag(&[0xED, 0xB8, 0x80]), text("\u{FFFD}"));
+        assert_eq!(
+            string_tag(&[0xED, 0xA0, 0xBD, 0xC3, 0xA9]),
+            text("\u{FFFD}\u{e9}")
+        );
+        // A proper pair is still one character (U+1F600).
+        assert_eq!(
+            string_tag(&[0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x80]),
+            text("\u{1F600}")
+        );
+    }
+
+    #[test]
+    fn a_list_of_a_million_tiny_values_is_refused() {
+        // 8 MiB of one-byte elements would become 256 MiB of values.
+        let mut bytes = vec![0x09, 0x01];
+        bytes.extend((MAX_NODES as i32 + 10).to_be_bytes());
+        bytes.extend(std::iter::repeat_n(0u8, MAX_NODES + 10));
+        assert_eq!(read_nameless(&bytes), Err(ProtoError::NbtTooLarge));
+        let mut fine = vec![0x09, 0x01];
+        fine.extend(1000i32.to_be_bytes());
+        fine.extend(std::iter::repeat_n(0u8, 1000));
+        assert!(read_nameless(&fine).is_ok());
     }
 
     #[test]

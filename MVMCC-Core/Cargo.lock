@@ -961,6 +961,7 @@ dependencies = [
 name = "mvmcc-auth"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "reqwest",
  "serde_json",
  "thiserror",
@@ -980,6 +981,7 @@ dependencies = [
 name = "mvmcc-common"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "log",
  "md-5",
  "mvmcc-auth",
@@ -1025,6 +1027,7 @@ name = "mvmcc-proto"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "base64 0.22.1",
  "cfb8",
  "flate2",
  "rand",

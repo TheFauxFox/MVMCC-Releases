@@ -109,7 +109,7 @@ pub(crate) fn parse_chat_types(body: &[u8]) -> Result<Option<Vec<ChatType>>, Pro
     }
     let count = r.varint()?;
     if !(0..=4096).contains(&count) {
-        return Err(ProtoError::NegativeLength);
+        return Err(ProtoError::OutOfRange);
     }
     let mut types = Vec::with_capacity(count as usize);
     for _ in 0..count {
@@ -376,7 +376,7 @@ pub(crate) fn player_chat(
     let _salt = r.i64()?;
     let seen = r.varint()?;
     if !(0..=20).contains(&seen) {
-        return Err(ProtoError::NegativeLength);
+        return Err(ProtoError::OutOfRange);
     }
     for _ in 0..seen {
         let id = r.varint()?;
@@ -394,11 +394,11 @@ pub(crate) fn player_chat(
         2 => {
             let longs = r.varint()?;
             if !(0..=16).contains(&longs) {
-                return Err(ProtoError::NegativeLength);
+                return Err(ProtoError::OutOfRange);
             }
             r.skip(longs as usize * 8)?;
         }
-        _ => return Err(ProtoError::NegativeLength),
+        _ => return Err(ProtoError::OutOfRange),
     }
     let holder = holder_of(r.varint()?, quirks);
     let message = unsigned

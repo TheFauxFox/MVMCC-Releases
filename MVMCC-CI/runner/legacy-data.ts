@@ -71,6 +71,11 @@ const OPTIONAL: Record<string, Record<string, Record<string, string>>> = {
       set_title_text: "set_title_text",
       set_title_subtitle: "set_subtitle_text",
       ping: "ping",
+      boss_bar: "boss_event",
+      scoreboard_objective: "set_objective",
+      scoreboard_score: "set_score",
+      scoreboard_display_objective: "set_display_objective",
+      teams: "set_player_team",
     },
     serverbound: { pong: "pong" },
   },
@@ -182,6 +187,12 @@ const CONFIGURED_NAMES: Record<string, Record<string, Record<string, string[]>>>
       resource_pack_push: ["add_resource_pack", "resource_pack_send"],
       respawn: ["respawn"],
       set_action_bar_text: ["action_bar"],
+      boss_event: ["boss_bar"],
+      set_objective: ["scoreboard_objective"],
+      set_score: ["scoreboard_score"],
+      set_display_objective: ["scoreboard_display_objective"],
+      set_player_team: ["teams"],
+      reset_score: ["reset_score"],
       set_carried_item: ["held_item_slot"],
       set_health: ["update_health"],
       set_subtitle_text: ["set_title_subtitle"],
@@ -217,7 +228,7 @@ const CONFIGURED_NAMES: Record<string, Record<string, Record<string, string[]>>>
 };
 
 /** What a version this new may not have: everything added after 1.20.2. */
-const LATER = new Set(["cookie_request", "cookie_response", "store_cookie", "transfer", "select_known_packs", "chat_command_signed"]);
+const LATER = new Set(["cookie_request", "cookie_response", "store_cookie", "transfer", "select_known_packs", "chat_command_signed", "reset_score"]);
 
 /** The packets a version must have, by state and direction. */
 function names(protocol: number, state: "login" | "play", direction: "clientbound" | "serverbound") {

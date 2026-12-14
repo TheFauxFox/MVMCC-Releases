@@ -29,6 +29,35 @@ thread_local! {
     pub static LOGGED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Servers (as `server_part` names them) whose chat is not logged.
+static OFF: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Replaces the list of servers that are not logged.
+pub fn set_off<'a>(servers: impl Iterator<Item = &'a str>) {
+    if let Ok(mut off) = OFF.lock() {
+        *off = servers.map(server_part).collect();
+    }
+}
+
+/// Deletes chat logs whose day is more than `days` ago; 0 keeps everything.
+pub fn prune(dir: &Path, days: u16) {
+    if days == 0 {
+        return;
+    }
+    let Some(oldest) = Local::now()
+        .date_naive()
+        .checked_sub_signed(chrono::Duration::days(i64::from(days)))
+    else {
+        return;
+    };
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if parse_name(&name).is_some_and(|parsed| parsed.day < oldest) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Compresses the chat logs of earlier runs and starts logging into `dir`.
 pub fn init(dir: PathBuf) {
     archive_finished(&dir);
@@ -39,6 +68,12 @@ pub fn init(dir: PathBuf) {
 /// Text from servers can't forge lines: each of its lines gets a prefix of its own, and
 /// control characters are dropped.
 pub fn write(who: &str, server: &str, text: &str) {
+    if OFF
+        .lock()
+        .is_ok_and(|off| off.contains(&server_part(server)))
+    {
+        return;
+    }
     for line in text.split('\n') {
         let line: String = line.chars().filter(|c| !c.is_control()).collect();
         if line.trim().is_empty() {
@@ -94,20 +129,25 @@ impl Chats {
 /// follows a `-` (`:` can't be in a Windows file name). The server part never has a
 /// `_`, which is how the two are told apart.
 fn key(who: &str, server: &str) -> String {
-    let safe = |text: &str, also: char| -> String {
-        text.chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '.' || c == '-' || c == also {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .collect()
-    };
+    format!("{}_{}", server_part(server), safe(who, '_'))
+}
+
+fn safe(text: &str, also: char) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '.' || c == '-' || c == also {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn server_part(server: &str) -> String {
     let server = server.trim().to_lowercase();
     let server = server.strip_suffix(":25565").unwrap_or(&server);
-    format!("{}_{}", safe(server, '-'), safe(who, '_'))
+    safe(server, '-')
 }
 
 /// A new file for `key`, with a number added if that second's name is taken.
@@ -188,6 +228,42 @@ mod tests {
 
     fn at(day: u32, hour: u32) -> DateTime<Local> {
         Local.with_ymd_and_hms(2026, 3, day, hour, 4, 5).unwrap()
+    }
+
+    #[test]
+    fn old_chat_logs_are_pruned_and_other_files_are_not() {
+        let dir = temp("prune");
+        let today = Local::now().date_naive();
+        let old = today - chrono::Duration::days(100);
+        let recent = today - chrono::Duration::days(5);
+        for name in [
+            format!("a.net_Steve_{old}_10-00-00.log.gz"),
+            format!("a.net_Steve_{recent}_10-00-00.log.gz"),
+            "latest.log".to_string(),
+        ] {
+            fs::write(dir.join(name), "x").unwrap();
+        }
+        prune(&dir, 0);
+        assert_eq!(names(&dir).len(), 3);
+        prune(&dir, 30);
+        assert_eq!(
+            names(&dir),
+            [
+                format!("a.net_Steve_{recent}_10-00-00.log.gz"),
+                "latest.log".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_silenced_server_is_not_logged() {
+        set_off(["Quiet.Example.net:25565"].into_iter());
+        write("Steve", "quiet.example.net", "secret");
+        write("Steve", "loud.example.net", "fine");
+        set_off(std::iter::empty());
+        LOGGED.with_borrow(|lines| {
+            assert_eq!(lines.as_slice(), ["[Steve@loud.example.net] fine"]);
+        });
     }
 
     #[test]

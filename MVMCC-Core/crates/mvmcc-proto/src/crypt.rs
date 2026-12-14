@@ -1,4 +1,5 @@
 use aes::Aes128;
+use base64::Engine;
 use cfb8::cipher::inout::InOutBuf;
 use cfb8::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use cfb8::{Decryptor, Encryptor};
@@ -45,7 +46,7 @@ impl AesCfb8Decrypt {
 }
 
 pub struct PlayerKey {
-    key: PrivateKey,
+    signer: SigningKey<Sha256>,
     spki: Vec<u8>,
 }
 
@@ -59,7 +60,10 @@ impl PlayerKey {
             .map_err(|_| ProtoError::BadRsa)?
             .as_bytes()
             .to_vec();
-        Ok(Self { key, spki })
+        Ok(Self {
+            signer: SigningKey::<Sha256>::new(key),
+            spki,
+        })
     }
 
     pub fn generate() -> Result<Self, ProtoError> {
@@ -70,7 +74,10 @@ impl PlayerKey {
             .map_err(|_| ProtoError::BadRsa)?
             .as_bytes()
             .to_vec();
-        Ok(Self { key, spki })
+        Ok(Self {
+            signer: SigningKey::<Sha256>::new(key),
+            spki,
+        })
     }
 
     pub fn spki(&self) -> &[u8] {
@@ -78,10 +85,9 @@ impl PlayerKey {
     }
 
     pub fn sign(&self, data: &[u8]) -> Result<[u8; 256], ProtoError> {
-        let signer = SigningKey::<Sha256>::new(self.key.clone());
         // Blinded, so how long signing takes says nothing about the key. The signature
         // is the same either way: PKCS#1 v1.5 is deterministic.
-        let signature = signer.sign_with_rng(&mut rand::rng(), data);
+        let signature = self.signer.sign_with_rng(&mut rand::rng(), data);
         let bytes = signature.to_vec();
         let array: [u8; 256] = bytes.try_into().map_err(|_| ProtoError::BadRsa)?;
         Ok(array)
@@ -94,51 +100,18 @@ pub fn random_bytes_16() -> [u8; 16] {
     secret
 }
 
-/// PKCS#1 v1.5 encryption of `data` under an X.509 SubjectPublicKeyInfo RSA key.
 fn pem_base64(pem: &str) -> Result<Vec<u8>, ProtoError> {
-    let mut body = String::new();
-    for line in pem.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with("-----") {
-            continue;
-        }
-        body.push_str(line);
-    }
-    fn value(byte: u8) -> Result<u8, ProtoError> {
-        match byte {
-            b'A'..=b'Z' => Ok(byte - b'A'),
-            b'a'..=b'z' => Ok(byte - b'a' + 26),
-            b'0'..=b'9' => Ok(byte - b'0' + 52),
-            b'+' => Ok(62),
-            b'/' => Ok(63),
-            _ => Err(ProtoError::BadRsa),
-        }
-    }
-    let bytes = body.as_bytes();
-    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
-        return Err(ProtoError::BadRsa);
-    }
-    let mut out = Vec::new();
-    for chunk in bytes.chunks(4) {
-        let pad = chunk.iter().filter(|byte| **byte == b'=').count();
-        let mut n = 0u32;
-        for (index, byte) in chunk.iter().enumerate() {
-            if *byte == b'=' {
-                continue;
-            }
-            n |= u32::from(value(*byte)?) << (18 - 6 * index);
-        }
-        out.push((n >> 16) as u8);
-        if pad < 2 {
-            out.push((n >> 8) as u8);
-        }
-        if pad < 1 {
-            out.push(n as u8);
-        }
-    }
-    Ok(out)
+    let body: String = pem
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("-----"))
+        .collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .map_err(|_| ProtoError::BadRsa)
 }
 
+/// PKCS#1 v1.5 encryption of `data` under an X.509 SubjectPublicKeyInfo RSA key.
 pub fn rsa_pkcs1_encrypt(spki: &[u8], data: &[u8]) -> Result<Vec<u8>, ProtoError> {
     let key = PublicKey::from_public_key_der(spki).map_err(|_| ProtoError::BadRsa)?;
     key.encrypt(&mut rand::rng(), Pkcs1v15Encrypt, data)
@@ -230,6 +203,19 @@ mod tests {
             minecraft_hex_digest(b"simon"),
             "88e16a1019277b15d58faf0541e11910eb756f6"
         );
+    }
+
+    #[test]
+    fn pem_bodies_are_strict_base64() {
+        let pem = concat!(
+            "-----BEGIN PRIVATE ",
+            "KEY-----\nAQID\nBAU=\n-----END PRIVATE ",
+            "KEY-----"
+        );
+        assert_eq!(pem_base64(pem).unwrap(), vec![1, 2, 3, 4, 5]);
+        // A padding sign in the middle was accepted by the old hand-written decoder.
+        assert!(pem_base64("AQ==AQID").is_err());
+        assert!(pem_base64("AQI").is_err());
     }
 
     #[test]

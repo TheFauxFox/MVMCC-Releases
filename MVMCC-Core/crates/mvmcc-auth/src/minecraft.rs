@@ -129,9 +129,7 @@ pub async fn join_server(
     profile_id: &str,
     server_id: &str,
 ) -> Result<(), AuthError> {
-    let response = reqwest::Client::builder()
-        .build()
-        .map_err(|err| AuthError::Message(err.to_string()))?
+    let response = crate::client()?
         .post(JOIN_URL)
         .json(&json!({
             "accessToken": access_token,

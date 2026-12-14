@@ -83,8 +83,8 @@ impl TabList {
         let mut r = Reader::new(body);
         let action = r.varint()?;
         let count = r.varint()?;
-        if !(0..=4096).contains(&count) {
-            return Err(ProtoError::NegativeLength);
+        if !(0..=65_536).contains(&count) {
+            return Err(ProtoError::OutOfRange);
         }
         let display = |r: &mut Reader<'_>| -> Result<Option<Vec<Span>>, ProtoError> {
             Ok(if r.bool()? {
@@ -128,7 +128,7 @@ impl TabList {
                 4 => {
                     self.0.remove(&id);
                 }
-                _ => return Err(ProtoError::NegativeLength),
+                _ => return Err(ProtoError::OutOfRange),
             }
         }
         Ok(())
@@ -195,6 +195,18 @@ pub(crate) fn client_settings(settings: &ClientSettings) -> Vec<u8> {
     out.into_vec()
 }
 
+/// Whether a `system_chat` packet is the action bar, which is not chat: type 2 in 1.19,
+/// a flag from 1.19.1 (protocol 760).
+pub(crate) fn chat_overlay(body: &[u8], version: i32) -> bool {
+    let mut r = Reader::new(body);
+    r.string(MAX_TEXT).is_ok()
+        && match r.varint() {
+            Ok(kind) if version >= 760 => kind != 0,
+            Ok(kind) => kind == 2,
+            Err(_) => false,
+        }
+}
+
 /// A title or subtitle.
 pub(crate) fn title_text(body: &[u8]) -> Option<Vec<Span>> {
     Some(component(&Reader::new(body).string(MAX_TEXT).ok()?))
@@ -232,7 +244,7 @@ pub(crate) fn completions(body: &[u8]) -> Result<Completions, ProtoError> {
     let length = usize::try_from(r.varint()?).map_err(|_| ProtoError::NegativeLength)?;
     let count = r.varint()?;
     if !(0..=4096).contains(&count) {
-        return Err(ProtoError::NegativeLength);
+        return Err(ProtoError::OutOfRange);
     }
     let matches = (0..count)
         .map(|_| {
@@ -265,6 +277,36 @@ pub(crate) fn utf16_to_byte(text: &str, units: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_big_players_list_is_applied_not_dropped() {
+        // More than one packet's worth on a large network: nothing may be refused.
+        let mut w = Writer::new();
+        w.varint(4); // remove_player
+        w.varint(5000);
+        for i in 0..5000u16 {
+            let mut id = [0u8; 16];
+            id[..2].copy_from_slice(&i.to_be_bytes());
+            w.uuid(&id);
+        }
+        assert!(TabList::default().apply(&w.into_vec()).is_ok());
+    }
+
+    #[test]
+    fn only_the_hotbar_position_is_an_overlay() {
+        let body = |tail: &[u8]| {
+            let mut b = vec![2, b'h', b'i'];
+            b.extend_from_slice(tail);
+            b
+        };
+        assert!(chat_overlay(&body(&[2]), 759));
+        assert!(!chat_overlay(&body(&[1]), 759));
+        assert!(!chat_overlay(&body(&[]), 759));
+        assert!(!chat_overlay(&[], 759));
+        // 1.19.1 and later send a flag.
+        assert!(chat_overlay(&body(&[1]), 760));
+        assert!(!chat_overlay(&body(&[0]), 760));
+    }
     use super::*;
 
     fn add(players: &mut TabList, id: u8, name: &str) {

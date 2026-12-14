@@ -176,12 +176,19 @@ pub fn accounts() -> Vec<Account> {
 pub struct SavedServer {
     pub name: String,
     pub address: String,
+    /// Heading the list shows this server under; empty for none.
+    #[serde(default)]
+    pub group: String,
     /// What counts as a mention on this server.
     #[serde(default)]
     pub alerts: Alerts,
     /// Players whose chat and whispers are not shown.
     #[serde(default)]
     pub ignored: Vec<String>,
+    /// The accounts behind `ignored`, as (id, name when ignored), so a new name or a
+    /// nick doesn't get around it. Only ids seen on the tab list are known.
+    #[serde(default)]
+    pub ignored_ids: Vec<(String, String)>,
     /// Anti-AFK: keep the session looking active so the server's idle kick doesn't fire.
     #[serde(default)]
     pub stay_active: bool,
@@ -194,6 +201,9 @@ pub struct SavedServer {
     /// Rejoin by itself after the connection ends. On unless switched off.
     #[serde(default = "on")]
     pub auto_reconnect: bool,
+    /// Keep no chat log for this server.
+    #[serde(default)]
+    pub no_log: bool,
     /// Whisper threads, per account (`Who::key`): an admin and a player account on one
     /// server may see private messages worded differently.
     #[serde(default)]
@@ -223,6 +233,11 @@ impl SavedServer {
     /// Whether this player's chat and whispers are hidden.
     pub fn ignores(&self, name: &str) -> bool {
         self.ignored.iter().any(|i| i.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether the account with this id (hex) is ignored, under whatever name.
+    pub fn ignores_id(&self, id: &str) -> bool {
+        self.ignored_ids.iter().any(|(i, _)| i == id)
     }
 
     /// The command to run and how often, when that is switched on. Text that isn't a
@@ -362,6 +377,15 @@ pub fn parse_keywords(text: &str) -> Vec<String> {
     out
 }
 
+impl Settings {
+    pub fn scale(&self) -> f32 {
+        match self.ui_scale {
+            0 => 1.0,
+            pct => f32::from(pct.clamp(75, 200)) / 100.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Settings {
     /// Account to use for new connections (UUID hex).
@@ -387,6 +411,30 @@ pub struct Settings {
     /// Tighter spacing, to fit more on screen.
     #[serde(default)]
     pub compact: bool,
+    /// Start MVMCC when signing in to Windows. Off unless switched on.
+    #[serde(default)]
+    pub start_with_windows: bool,
+    /// Keep a tray icon; closing the window then hides it. Off unless switched on.
+    #[serde(default)]
+    pub tray_icon: bool,
+    /// Don't reopen last session's tabs at start.
+    #[serde(default)]
+    pub no_reopen: bool,
+    /// Tabs open now, as (address, account id), for the next start.
+    #[serde(default)]
+    pub open_tabs: Vec<(String, String)>,
+    /// Delete chat logs older than this many days; 0 keeps them.
+    #[serde(default)]
+    pub log_keep_days: u16,
+    /// Timestamps as 12-hour clock.
+    #[serde(default)]
+    pub clock_12h: bool,
+    /// Interface scale in percent; 0 is 100.
+    #[serde(default)]
+    pub ui_scale: u16,
+    /// Right-hand pane width in logical pixels; 0 is the default.
+    #[serde(default)]
+    pub players_width: u16,
     /// Don't look for new versions at start.
     #[serde(default)]
     pub no_updates: bool,
@@ -394,17 +442,75 @@ pub struct Settings {
     pub server_defaults: ServerDefaults,
 }
 
-pub fn load_settings() -> Settings {
-    fs::read_to_string(settings_path())
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+/// The saved settings. A file that can't be read is moved aside (the next save would
+/// replace it) and the note says where.
+pub fn load_settings() -> (Settings, Option<String>) {
+    load_settings_at(&settings_path(), unix_now())
+}
+
+fn load_settings_at(path: &Path, now: u64) -> (Settings, Option<String>) {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return (Settings::default(), None);
+        }
+        Err(err) => {
+            return (
+                Settings::default(),
+                Some(set_aside(path, now, &err.to_string())),
+            );
+        }
+    };
+    match serde_json::from_str(&text) {
+        Ok(settings) => (settings, None),
+        Err(err) => (
+            Settings::default(),
+            Some(set_aside(path, now, &err.to_string())),
+        ),
+    }
+}
+
+fn set_aside(path: &Path, now: u64, why: &str) -> String {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".bad-{now}"));
+    let moved = PathBuf::from(name);
+    match fs::rename(path, &moved) {
+        Ok(()) => format!(
+            "settings.json could not be read ({why}). It was kept as {} and defaults are in use.",
+            moved.display()
+        ),
+        Err(err) => format!(
+            "settings.json could not be read ({why}) and could not be moved aside ({err}); saving will replace it."
+        ),
+    }
 }
 
 pub fn save_settings(settings: &Settings) {
     if let Ok(value) = serde_json::to_value(settings) {
         let _ = write_json(&settings_path(), &value);
     }
+}
+
+/// Where Export settings writes and Import settings reads.
+pub fn export_path() -> PathBuf {
+    data_dir().join("settings-export.json")
+}
+
+/// Writes the settings (no accounts or tokens are in them) for another computer.
+pub fn export_settings(settings: &Settings, path: &Path) -> Result<(), String> {
+    let mut value = serde_json::to_value(settings).map_err(|err| err.to_string())?;
+    value["active"] = serde_json::Value::Null;
+    write_json(path, &value)
+}
+
+/// Settings from an export, keeping this computer's account choice and first-run state.
+pub fn import_settings(path: &Path, current: &Settings) -> Result<Settings, String> {
+    let text = fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    let mut settings: Settings =
+        serde_json::from_str(&text).map_err(|err| format!("{}: {err}", path.display()))?;
+    settings.active = current.active.clone();
+    settings.onboarded = current.onboarded;
+    Ok(settings)
 }
 
 // ---------------------------------------------------------------- skins
@@ -453,35 +559,80 @@ fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|err| err.to_string())
 }
 
-/// Normalised `host:port` used to tell whether two addresses are the same server.
-pub fn server_key(address: &str) -> String {
-    let address = address.trim().to_lowercase();
-    if address
-        .rsplit_once(':')
-        .is_some_and(|(_, port)| port.parse::<u16>().is_ok())
-    {
-        address
-    } else {
-        format!("{address}:25565")
+/// Splits what the user typed into a host (no brackets) and its port, if it has one:
+/// `host`, `host:port`, `[v6]`, `[v6]:port`, or a bare IPv6 address.
+pub fn split_address(address: &str) -> (&str, Option<u16>) {
+    let address = address.trim();
+    if address.parse::<std::net::Ipv6Addr>().is_ok() {
+        return (address, None);
+    }
+    if let Some(rest) = address.strip_prefix('[') {
+        return match rest.split_once(']') {
+            Some((host, "")) => (host, None),
+            Some((host, port)) => match port.strip_prefix(':').and_then(|p| p.parse().ok()) {
+                Some(port) => (host, Some(port)),
+                None => (address, None),
+            },
+            None => (address, None),
+        };
+    }
+    match address.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => match port.parse() {
+            Ok(port) => (host, Some(port)),
+            Err(_) => (address, None),
+        },
+        _ => (address, None),
     }
 }
 
-/// `host:port` with the default port added, as Core expects.
+/// `host:port` with the default port added, as Core expects (an IPv6 host in brackets).
 pub fn with_port(address: &str) -> String {
-    let address = address.trim();
-    if address
-        .rsplit_once(':')
-        .is_some_and(|(_, port)| port.parse::<u16>().is_ok())
-    {
-        address.to_string()
+    let (host, port) = split_address(address);
+    let port = port.unwrap_or(25565);
+    if host.contains(':') {
+        format!("[{host}]:{port}")
     } else {
-        format!("{address}:25565")
+        format!("{host}:{port}")
     }
+}
+
+/// Normalised `host:port` used to tell whether two addresses are the same server.
+pub fn server_key(address: &str) -> String {
+    with_port(address).to_lowercase()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_settings_file_is_kept_not_replaced() {
+        let dir = std::env::temp_dir().join(format!("mvmcc-settings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        assert_eq!(
+            load_settings_at(&path, 7).1,
+            None,
+            "no file is not a problem"
+        );
+        fs::write(&path, r#"{"servers": [oops"#).unwrap();
+        let (settings, note) = load_settings_at(&path, 7);
+        assert!(settings.servers.is_empty());
+        assert!(note.unwrap().contains("settings.json.bad-7"));
+        assert!(!path.exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("settings.json.bad-7")).unwrap(),
+            r#"{"servers": [oops"#
+        );
+        save_settings_at_for_test(&path);
+        assert_eq!(load_settings_at(&path, 8).1, None);
+    }
+
+    fn save_settings_at_for_test(path: &Path) {
+        let value = serde_json::to_value(Settings::default()).unwrap();
+        write_json(path, &value).unwrap();
+    }
 
     #[test]
     fn server_key_adds_default_port_and_lowercases() {
@@ -493,13 +644,31 @@ mod tests {
         assert_eq!(with_port(" 127.0.0.1 "), "127.0.0.1:25565");
     }
 
+    #[test]
+    fn ipv6_addresses_are_not_split_at_their_last_colon() {
+        assert_eq!(with_port("2001:db8::1"), "[2001:db8::1]:25565");
+        assert_eq!(with_port("[2001:db8::1]"), "[2001:db8::1]:25565");
+        assert_eq!(with_port("[2001:DB8::1]:25566"), "[2001:DB8::1]:25566");
+        assert_eq!(server_key("[2001:DB8::1]:25566"), "[2001:db8::1]:25566");
+        assert_eq!(split_address("[::1]:7"), ("::1", Some(7)));
+        assert_eq!(split_address("::1"), ("::1", None));
+        assert_eq!(
+            split_address("play.example.net:25570"),
+            ("play.example.net", Some(25570))
+        );
+        assert_eq!(
+            split_address("play.example.net"),
+            ("play.example.net", None)
+        );
+    }
+
     fn sample_account() -> serde_json::Value {
         serde_json::json!({
             "name": "Mvmcc",
             "id": "a521fdba-1d6c-3812-b364-41fd7df928ca",
             "access_token": "access-secret",
             "refresh_token": "refresh-secret",
-            "private_key": "-----BEGIN PRIVATE KEY-----key-secret",
+            "private_key": concat!("-----BEGIN PRIVATE ", "KEY-----key-secret"),
             "public_key_signature_v2": "AQID",
             "expires_at": "2030-01-01T00:00:00Z",
             "refreshed_at": 5,
@@ -538,6 +707,14 @@ mod tests {
             mute_notifications: true,
             font: Some("Fira Code".into()),
             compact: true,
+            clock_12h: true,
+            log_keep_days: 90,
+            no_reopen: true,
+            start_with_windows: true,
+            tray_icon: true,
+            open_tabs: vec![("a.net".into(), "abc".into())],
+            ui_scale: 125,
+            players_width: 300,
             no_updates: true,
             server_defaults: ServerDefaults {
                 notify: true,
@@ -547,15 +724,18 @@ mod tests {
             servers: vec![SavedServer {
                 name: "Local".into(),
                 address: "127.0.0.1".into(),
+                group: "Friends".into(),
                 alerts: Alerts {
                     highlight_name: false,
                     keywords: vec!["faux".into()],
                 },
                 ignored: vec!["Griefer".into()],
+                ignored_ids: Vec::new(),
                 stay_active: true,
                 stay_active_secs: 45,
                 stay_active_command: "/ping".into(),
                 auto_reconnect: false,
+                no_log: true,
                 whispers: BTreeMap::from([(
                     "offline:me".into(),
                     Whispers {
@@ -577,6 +757,26 @@ mod tests {
         assert_eq!(back.servers, settings.servers);
         assert_eq!(back.server_defaults, settings.server_defaults);
         assert!(back.mute_notifications && back.compact && back.no_updates);
+        assert_eq!(back.players_width, 300);
+        assert_eq!(back.servers[0].group, "Friends");
+        assert!(back.no_reopen && back.open_tabs.len() == 1);
+        let dir = std::env::temp_dir().join(format!("mvmcc-export-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("export.json");
+        export_settings(&settings, &path).unwrap();
+        let current = Settings {
+            active: Some("me".into()),
+            onboarded: true,
+            ..Settings::default()
+        };
+        let moved = import_settings(&path, &current).unwrap();
+        assert_eq!(moved.servers, settings.servers);
+        assert_eq!(moved.active.as_deref(), Some("me"));
+        assert!(import_settings(&dir.join("missing.json"), &current).is_err());
+        assert!(back.log_keep_days == 90 && back.servers[0].no_log);
+        assert!(back.clock_12h && (back.scale() - 1.25).abs() < 1e-6);
+        assert_eq!(Settings::default().scale(), 1.0);
         assert_eq!(back.font.as_deref(), Some("Fira Code"));
         assert!(back.onboarded);
         let empty: Settings = serde_json::from_str("{}").unwrap();

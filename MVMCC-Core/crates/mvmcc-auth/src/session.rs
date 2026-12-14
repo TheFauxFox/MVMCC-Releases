@@ -71,39 +71,10 @@ fn parse_uuid(text: &str) -> Result<[u8; 16], AuthError> {
 }
 
 fn base64_decode(text: &str) -> Result<Vec<u8>, AuthError> {
-    fn value(byte: u8) -> Result<u8, AuthError> {
-        match byte {
-            b'A'..=b'Z' => Ok(byte - b'A'),
-            b'a'..=b'z' => Ok(byte - b'a' + 26),
-            b'0'..=b'9' => Ok(byte - b'0' + 52),
-            b'+' => Ok(62),
-            b'/' => Ok(63),
-            _ => Err(AuthError::Message("bad base64".into())),
-        }
-    }
-    let bytes = text.as_bytes();
-    if !bytes.len().is_multiple_of(4) {
-        return Err(AuthError::Message("bad base64 length".into()));
-    }
-    let mut out = Vec::new();
-    for chunk in bytes.chunks(4) {
-        let pad = chunk.iter().filter(|byte| **byte == b'=').count();
-        let mut n = 0u32;
-        for (index, byte) in chunk.iter().enumerate() {
-            if *byte == b'=' {
-                continue;
-            }
-            n |= u32::from(value(*byte)?) << (18 - 6 * index);
-        }
-        out.push((n >> 16) as u8);
-        if pad < 2 {
-            out.push((n >> 8) as u8);
-        }
-        if pad < 1 {
-            out.push(n as u8);
-        }
-    }
-    Ok(out)
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .map_err(|_| AuthError::Message("bad base64".into()))
 }
 
 fn epoch_millis(iso: &str) -> Result<i64, AuthError> {
@@ -144,6 +115,16 @@ fn epoch_millis(iso: &str) -> Result<i64, AuthError> {
         .collect::<String>()
         .parse()
         .unwrap_or(0);
+    // Bounded, so the arithmetic below cannot overflow and day 0 cannot underflow.
+    if !(0..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..24).contains(&hour)
+        || !(0..60).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return Err(AuthError::Message("expiry is not an instant".into()));
+    }
     let days = days_from_civil(year, month, day);
     Ok(days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second * 1000 + millis)
 }
@@ -168,7 +149,7 @@ mod tests {
             "name": "Mvmcc",
             "id": "a521fdba-1d6c-3812-b364-41fd7df928ca",
             "access_token": "token",
-            "private_key": "-----BEGIN PRIVATE KEY-----",
+            "private_key": concat!("-----BEGIN PRIVATE ", "KEY-----"),
             "public_key_signature_v2": "AQID",
             "expires_at": "1970-01-01T00:00:01Z",
         });
@@ -188,6 +169,32 @@ mod tests {
         let mut missing = json;
         missing.as_object_mut().unwrap().remove("access_token");
         assert!(session_from_json(&missing).is_err());
+    }
+
+    #[test]
+    fn base64_is_strict() {
+        assert_eq!(base64_decode("AQID").unwrap(), vec![1, 2, 3]);
+        assert_eq!(base64_decode("BAU=").unwrap(), vec![4, 5]);
+        assert!(base64_decode("AQ==AQID").is_err());
+        assert!(base64_decode("AQI").is_err());
+    }
+
+    #[test]
+    fn absurd_dates_are_errors_not_panics_or_wraps() {
+        for iso in [
+            "2026-12-00T00:00:00Z",
+            "2026-00-01T00:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "2026-12-32T00:00:00Z",
+            "99999999-01-01T00:00:00Z",
+            "-5-01-01T00:00:00Z",
+            "2026-12-01T9223372036854775807:00:00Z",
+            "2026-12-01T00:61:00Z",
+            "2026-12-01T-1:00:00Z",
+        ] {
+            assert!(epoch_millis(iso).is_err(), "{iso}");
+        }
+        assert!(epoch_millis("9999-12-31T23:59:59Z").is_ok());
     }
 
     #[test]

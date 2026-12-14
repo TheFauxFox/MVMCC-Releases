@@ -127,6 +127,12 @@ pub(crate) fn disconnect(body: &[u8]) -> (Vec<Span>, Option<String>) {
     (spans, key)
 }
 
+/// Whether a `chat` packet is the action bar (position 2), which is not chat.
+pub(crate) fn chat_overlay(body: &[u8]) -> bool {
+    let mut r = Reader::new(body);
+    r.string(MAX_TEXT).is_ok() && r.u8() == Ok(2)
+}
+
 /// A title or subtitle (actions 0 and 1); the others only time or clear it.
 pub(crate) fn title(body: &[u8]) -> Option<Vec<Span>> {
     let mut r = Reader::new(body);
@@ -166,8 +172,8 @@ impl TabList {
         let mut r = Reader::new(body);
         let action = r.varint()?;
         let count = r.varint()?;
-        if !(0..=4096).contains(&count) {
-            return Err(ProtoError::NegativeLength);
+        if !(0..=65_536).contains(&count) {
+            return Err(ProtoError::OutOfRange);
         }
         let display = |r: &mut Reader<'_>| -> Result<Option<Vec<Span>>, ProtoError> {
             Ok(if r.bool()? {
@@ -205,7 +211,7 @@ impl TabList {
                 4 => {
                     self.0.remove(&id);
                 }
-                _ => return Err(ProtoError::NegativeLength),
+                _ => return Err(ProtoError::OutOfRange),
             }
         }
         Ok(())
@@ -317,7 +323,7 @@ pub(crate) fn completions(body: &[u8]) -> Result<Completions, ProtoError> {
     let length = usize::try_from(r.varint()?).map_err(|_| ProtoError::NegativeLength)?;
     let count = r.varint()?;
     if !(0..=4096).contains(&count) {
-        return Err(ProtoError::NegativeLength);
+        return Err(ProtoError::OutOfRange);
     }
     let matches = (0..count)
         .map(|_| {
@@ -350,6 +356,33 @@ pub(crate) fn utf16_to_byte(text: &str, units: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_big_players_list_is_applied_not_dropped() {
+        // More than one packet's worth on a large network: nothing may be refused.
+        let mut w = Writer::new();
+        w.varint(4); // remove_player
+        w.varint(5000);
+        for i in 0..5000u16 {
+            let mut id = [0u8; 16];
+            id[..2].copy_from_slice(&i.to_be_bytes());
+            w.uuid(&id);
+        }
+        assert!(TabList::default().apply(&w.into_vec()).is_ok());
+    }
+
+    #[test]
+    fn only_the_hotbar_position_is_an_overlay() {
+        let body = |tail: &[u8]| {
+            let mut b = vec![2, b'h', b'i'];
+            b.extend_from_slice(tail);
+            b
+        };
+        assert!(chat_overlay(&body(&[2])));
+        assert!(!chat_overlay(&body(&[1])));
+        assert!(!chat_overlay(&body(&[])));
+        assert!(!chat_overlay(&[]));
+    }
     use super::*;
 
     fn chat_body(json: &str) -> Vec<u8> {

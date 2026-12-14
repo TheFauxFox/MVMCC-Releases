@@ -1,5 +1,14 @@
 //! Reading HTTP bodies with a size cap.
 
+/// The one way the app builds an HTTP client: same user agent, a timeout for the whole
+/// request.
+pub fn client(timeout: std::time::Duration) -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .user_agent(concat!("MVMCC/", env!("CARGO_PKG_VERSION")))
+        .timeout(timeout)
+        .build()
+}
+
 /// Why a body wasn't read.
 #[derive(Debug)]
 pub enum BodyError {

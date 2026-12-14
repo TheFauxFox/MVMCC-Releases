@@ -1,10 +1,11 @@
 pub use mvmcc_session::{
-    check_version, clicked_line, connect_account, connect_account_as, connect_offline,
+    barred_kick, check_version, clicked_line, connect_account, connect_account_as, connect_offline,
     connect_offline_as, connect_online, connect_online_as, offline_uuid, query_status, query_udp,
     read_capture, retryable_kick, server_version, set_capture, supported_versions, Backoff,
-    CaptureConfig, CapturedFrame, ChatMode, ChatSender, ChatSource, Click, ClientSettings, Command,
-    ErrorKind, Event, Handle, MainHand, Player, QueryInfo, ServerVersion, SessionError, SkinParts,
-    Span, StatusQuery, DUPLICATE_LOGIN_KEY, MAX_BODY, PROTOCOL, STABLE_AFTER,
+    BossBar, BossColor, CaptureConfig, CapturedFrame, ChatMode, ChatSender, ChatSource, Click,
+    ClientSettings, Command, ErrorKind, Event, Handle, MainHand, Player, QueryInfo, ServerVersion,
+    SessionError, Sidebar, SidebarLine, SkinParts, Span, StatusQuery, DUPLICATE_LOGIN_KEY,
+    MAX_BODY, PROTOCOL, STABLE_AFTER,
 };
 
 #[cfg(feature = "fault-injection")]
@@ -12,7 +13,7 @@ pub use mvmcc_session::{
     chat_body, connect_offline_faulted, connect_online_faulted, faulted_packet_id, Fault,
 };
 
-pub use mvmcc_chat::{parse_lang, set_locale, LangTable};
+pub use mvmcc_chat::{parse_lang, set_locale, spans_to_plain, LangTable};
 
 /// The Minecraft version language files are fetched for: the newest one Core speaks.
 pub fn language_version() -> &'static str {

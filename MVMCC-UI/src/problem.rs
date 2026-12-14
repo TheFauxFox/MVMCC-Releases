@@ -44,13 +44,51 @@ pub fn kicked(reason: Vec<Span>, joining: bool) -> Problem {
     }
 }
 
+/// A sign-in failure in words. The sign-in services answer with codes (`XErr`) or a bare
+/// HTTP error; the cases a person can act on get a sentence, anything else keeps the
+/// service's text.
+pub fn sign_in_failure(raw: &str) -> String {
+    let known = [
+        (
+            "2148916233",
+            "This account has no Xbox profile yet. Create one for it, then sign in again.",
+        ),
+        (
+            "2148916238",
+            "This is a child account. An adult has to add it to a family group before it can sign in.",
+        ),
+        (
+            "2148916235",
+            "Xbox isn't available in this account's country or region.",
+        ),
+        (
+            "2148916236",
+            "This account needs adult verification before it can sign in.",
+        ),
+        (
+            "2148916237",
+            "This account needs adult verification before it can sign in.",
+        ),
+    ];
+    if let Some((_, words)) = known.iter().find(|(code, _)| raw.contains(code)) {
+        return (*words).to_string();
+    }
+    if raw.contains("/minecraft/profile") || raw.contains("NOT_FOUND") {
+        return "This account doesn't own Minecraft: Java Edition.".to_string();
+    }
+    if raw.contains("expired") {
+        return "The sign-in code expired. Try again.".to_string();
+    }
+    if raw.contains("access_denied") || raw.contains("authorization_declined") {
+        return "The sign-in was declined.".to_string();
+    }
+    raw.to_string()
+}
+
 /// We couldn't connect, or the connection broke, for a reason of our own or the
 /// network's. `message` is Core's (or the sign-in's) technical text.
 pub fn failed(kind: ErrorKind, message: &str, address: &str, joining: bool) -> Problem {
-    let host = address
-        .rsplit_once(':')
-        .filter(|(_, port)| port.parse::<u16>().is_ok())
-        .map_or(address, |(host, _)| host);
+    let host = crate::store::split_address(address).0;
     let (title, detail, hint): (&str, String, Option<&str>) = match kind {
         ErrorKind::Refused => (
             "Couldn't connect",
@@ -94,7 +132,7 @@ pub fn failed(kind: ErrorKind, message: &str, address: &str, joining: bool) -> P
         ),
         ErrorKind::Auth => (
             "Couldn't sign in to the server",
-            sentence(message),
+            sentence(&sign_in_failure(message)),
             Some("Sign in again from the account menu, then reconnect."),
         ),
         ErrorKind::Address => (
@@ -146,6 +184,21 @@ fn sentence(message: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_in_codes_get_sentences_and_the_rest_is_kept() {
+        let xsts = r#"HTTP 401 {"Identity":"0","XErr":2148916233,"Message":""}"#;
+        assert!(sign_in_failure(xsts).starts_with("This account has no Xbox profile"));
+        let child = r#"HTTP 401 {"XErr":2148916238}"#;
+        assert!(sign_in_failure(child).contains("child account"));
+        let profile = r#"HTTP 404 {"path":"/minecraft/profile","errorType":"NOT_FOUND"}"#;
+        assert!(sign_in_failure(profile).contains("doesn't own Minecraft"));
+        assert_eq!(
+            sign_in_failure("device code expired"),
+            "The sign-in code expired. Try again."
+        );
+        assert_eq!(sign_in_failure("HTTP 500 oops"), "HTTP 500 oops");
+    }
     use mvmcc_chat::spans_to_plain;
 
     #[test]

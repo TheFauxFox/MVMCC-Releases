@@ -7,13 +7,14 @@ use iced::futures::{SinkExt, StreamExt};
 use iced::widget::image;
 use iced::{Element, Subscription, Task, stream};
 use mvmcc_chat::{Click, spans_to_plain};
-use mvmcc_core::retryable_kick;
+use mvmcc_core::{barred_kick, retryable_kick};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::chat::{self, Kind, Phase, Tab};
 use crate::chatlog;
 use crate::font;
 use crate::input::{self, Completion, History};
+use crate::instance;
 use crate::lang;
 use crate::link::{self, LinkCmd, LinkEvent, ServerInfo, TabEvent, TabId, Who};
 use crate::logging;
@@ -42,6 +43,9 @@ pub use tabs::open_url;
 
 /// Skins asked for per player-list update; big servers would otherwise flood Crafatar.
 const MAX_SKIN_REQUESTS: usize = 150;
+/// Lines a tab may send in `SPAM_WINDOW`; more wait their turn (servers kick for spam).
+const SPAM_BURST: usize = 5;
+const SPAM_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
 /// One desktop notification per tab per this long; a burst of mentions shows the first.
 const NOTIFY_GAP: std::time::Duration = std::time::Duration::from_secs(3);
 /// How long a copied chat line stays marked.
@@ -130,6 +134,7 @@ pub enum Ping {
 pub struct ServerForm {
     pub name: String,
     pub address: String,
+    pub group: String,
     /// Index being edited; `None` means add.
     pub edit: Option<usize>,
 }
@@ -161,6 +166,8 @@ pub struct App {
     /// The chat line just copied, marked for a moment.
     pub copied: Option<(TabId, u64)>,
     pub players_open: bool,
+    /// Splitter drag: the pane width and cursor x at the first move, once there is one.
+    pub split_drag: Option<Option<(f32, f32)>>,
     pub language: LanguageStatus,
     /// What the font box shows.
     pub font_draft: String,
@@ -200,6 +207,10 @@ pub struct App {
     /// A newer version, downloaded and checked, waiting for a restart.
     pub update: Option<update::Ready>,
     pub update_error: Option<String>,
+    /// Set at start when settings.json was unreadable; shown until dismissed.
+    pub settings_note: Option<String>,
+    /// A clicked link waiting for the user to confirm where it goes.
+    pub link_confirm: Option<String>,
 }
 
 /// Keyboard shortcuts that work anywhere in the main window.
@@ -251,7 +262,13 @@ pub enum Message {
     StayActiveTick(std::time::Instant),
     /// The reconnect timer: tabs whose time has come reconnect.
     RetryTick(std::time::Instant),
+    /// Hides an action bar the server stopped refreshing.
+    OverlayTick(std::time::Instant),
+    OutboxTick(std::time::Instant),
     TogglePlayers,
+    SplitPress,
+    SplitMove(f32),
+    SplitEnd,
     // chat
     Draft(TabId, String),
     /// The chat log scrolled: distances from its top and bottom.
@@ -266,6 +283,7 @@ pub enum Message {
     CopyDone(TabId, u64),
     /// A name in the player list was right-clicked: ignore them, or stop.
     ToggleIgnore(TabId, String),
+    ToggleMute(TabId),
     Shortcut(Shortcut),
     /// The find box of a tab.
     Find(TabId, String),
@@ -278,6 +296,8 @@ pub enum Message {
     Refresh,
     AddServer,
     FormName(String),
+    FormGroup(String),
+    MoveServer(usize, bool),
     FormAddress(String),
     FormSave,
     FormCancel,
@@ -306,6 +326,9 @@ pub enum Message {
     UpdateFound(Result<Option<update::Ready>, String>),
     ApplyUpdate,
     DismissUpdate,
+    DismissSettingsNote,
+    /// Open the link shown in the confirmation bar, or drop it.
+    ConfirmLink(bool),
     CheckUpdates(bool),
     Default(DefaultChange),
     FontDraft(String),
@@ -315,6 +338,19 @@ pub enum Message {
     /// The picked family's files are loaded.
     FontReady(font::ChatFont),
     Compact(bool),
+    Clock12h(bool),
+    ExportSettings,
+    StartWithWindows(bool),
+    TrayIcon(bool),
+    Tray(crate::tray::Action),
+    CloseRequested,
+    Reopen(bool),
+    RaiseWindow,
+    ImportServers,
+    ImportSettings,
+    LogKeep(u16),
+    LogChat(bool),
+    UiScale(u16),
     ToggleThemes,
     CloseThemes,
     PickTheme(theme::Choice),
@@ -352,8 +388,19 @@ pub enum Message {
 }
 
 impl App {
+    /// Tells the chat logger which servers are off.
+    pub(super) fn apply_log_settings(&self) {
+        crate::chatlog::set_off(
+            self.settings
+                .servers
+                .iter()
+                .filter(|s| s.no_log)
+                .map(|s| s.address.as_str()),
+        );
+    }
+
     pub fn boot() -> (Self, Task<Message>) {
-        let settings = store::load_settings();
+        let (settings, settings_note) = store::load_settings();
         let accounts = store::accounts();
         let dev_offline = std::env::var("MVMCC_DEV_OFFLINE").is_ok_and(|v| v == "1");
         let active = settings
@@ -391,6 +438,7 @@ impl App {
             menu_open: false,
             copied: None,
             players_open: true,
+            split_drag: None,
             language: LanguageStatus::Ready,
             font_draft: String::new(),
             font_status: FontStatus::Ready,
@@ -415,6 +463,8 @@ impl App {
             last_notification: None,
             update: None,
             update_error: None,
+            settings_note,
+            link_confirm: None,
         };
         app.apply_theme();
         // Tests share a thread with others' fonts: start from the default.
@@ -438,6 +488,14 @@ impl App {
             app.dev_fill(per_tab);
         }
         app.refresh_all();
+        app.reopen_tabs();
+        app.apply_log_settings();
+        if !cfg!(test) && app.settings.tray_icon {
+            let _ = crate::tray::set(true);
+        }
+        if !cfg!(test) {
+            crate::chatlog::prune(&crate::logging::dir(), app.settings.log_keep_days);
+        }
         // Not while testing or measuring (MVMCC_NO_UPDATE), nor for developer offline names.
         let look = !app.settings.no_updates
             && !app.dev_offline
@@ -465,12 +523,30 @@ impl App {
         Subscription::batch([
             Subscription::run(core_events),
             Subscription::run(notify::clicks),
+            Subscription::run(instance::requests),
+            Subscription::run(crate::tray::actions).map(Message::Tray),
+            iced::window::close_requests().map(|_| Message::CloseRequested),
             iced::event::listen_with(chat_key),
             iced::event::listen_with(shortcut_key),
             iced::event::listen_with(window_focus),
+            if self.split_drag.is_some() {
+                iced::event::listen_with(split_drag)
+            } else {
+                Subscription::none()
+            },
             iced::event::listen_raw(first_frame),
             if self.tabs.iter().any(|tab| self.stay_command(tab).is_some()) {
                 iced::time::every(Duration::from_secs(1)).map(Message::StayActiveTick)
+            } else {
+                Subscription::none()
+            },
+            if self.tabs.iter().any(|tab| tab.overlay.is_some()) {
+                iced::time::every(Duration::from_secs(1)).map(Message::OverlayTick)
+            } else {
+                Subscription::none()
+            },
+            if self.tabs.iter().any(|tab| !tab.outbox.is_empty()) {
+                iced::time::every(Duration::from_secs(1)).map(Message::OutboxTick)
             } else {
                 Subscription::none()
             },
@@ -629,6 +705,8 @@ impl App {
             | Message::AddServer
             | Message::EditServer(..)
             | Message::FormName(..)
+            | Message::FormGroup(..)
+            | Message::MoveServer(..)
             | Message::FormAddress(..)
             | Message::FormSave
             | Message::FormCancel
@@ -640,8 +718,13 @@ impl App {
             | Message::Reconnect(..)
             | Message::CancelRetry(..)
             | Message::RetryTick(..)
+            | Message::OverlayTick(..)
+            | Message::OutboxTick(..)
             | Message::StayActiveTick(..)
             | Message::TogglePlayers
+            | Message::SplitPress
+            | Message::SplitMove(..)
+            | Message::SplitEnd
             | Message::LogScrolled(..)
             | Message::Draft(..)
             | Message::ChatKey(..)
@@ -652,6 +735,7 @@ impl App {
             | Message::CopyLine(..)
             | Message::CopyDone(..)
             | Message::ToggleIgnore(..)
+            | Message::ToggleMute(..)
             | Message::Shortcut(..)
             | Message::Find(..)
             | Message::CloseFind(..)
@@ -670,8 +754,23 @@ impl App {
             | Message::UpdateFound(..)
             | Message::ApplyUpdate
             | Message::DismissUpdate
+            | Message::DismissSettingsNote
+            | Message::ConfirmLink(..)
             | Message::CheckUpdates(..)
             | Message::Compact(..)
+            | Message::Clock12h(..)
+            | Message::ExportSettings
+            | Message::StartWithWindows(..)
+            | Message::TrayIcon(..)
+            | Message::Tray(..)
+            | Message::CloseRequested
+            | Message::Reopen(..)
+            | Message::RaiseWindow
+            | Message::ImportServers
+            | Message::ImportSettings
+            | Message::LogKeep(..)
+            | Message::LogChat(..)
+            | Message::UiScale(..)
             | Message::ToggleThemes
             | Message::CloseThemes
             | Message::PickTheme(..)
@@ -783,6 +882,22 @@ fn shortcut_key(
     Some(Message::Shortcut(shortcut))
 }
 
+fn split_drag(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _window: iced::window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+            Some(Message::SplitMove(position.x))
+        }
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+            Some(Message::SplitEnd)
+        }
+        _ => None,
+    }
+}
+
 fn window_focus(
     event: iced::Event,
     _status: iced::event::Status,
@@ -813,11 +928,15 @@ fn first_frame(
 
 fn core_events() -> impl iced::futures::Stream<Item = Message> {
     stream::channel(256, async |mut output| {
-        let (cmds, mut events) = link::start();
+        let (cmds, mut events, credit) = link::start();
         let _ = output.send(Message::Ready(cmds)).await;
         while let Some(event) = events.next().await {
+            let tab_event = matches!(event, LinkEvent::Tab(..));
             if output.send(Message::Link(event)).await.is_err() {
                 break;
+            }
+            if tab_event {
+                credit.add_permits(1);
             }
         }
     })

@@ -83,8 +83,9 @@ pub fn decode_frame(buf: &[u8], compression: Compression) -> Result<(Frame, usiz
     let rest = buf
         .get(len_size..len_size + len)
         .ok_or(ProtoError::Truncated)?;
-    let raw = match compression {
-        Compression::Off => rest.to_vec(),
+    let decompressed;
+    let raw: &[u8] = match compression {
+        Compression::Off => rest,
         Compression::Threshold(_) => {
             let (data_len, data_len_size) = read_varint(rest)?;
             if data_len < 0 {
@@ -96,13 +97,14 @@ pub fn decode_frame(buf: &[u8], compression: Compression) -> Result<(Frame, usiz
             }
             let payload = rest.get(data_len_size..).ok_or(ProtoError::Truncated)?;
             if data_len == 0 {
-                payload.to_vec()
+                payload
             } else {
-                zlib_decompress(payload, data_len)?
+                decompressed = zlib_decompress(payload, data_len)?;
+                &decompressed
             }
         }
     };
-    let (id, id_size) = read_varint(&raw)?;
+    let (id, id_size) = read_varint(raw)?;
     let body = raw.get(id_size..).ok_or(ProtoError::Truncated)?.to_vec();
     Ok((Frame { id, body }, len_size + len))
 }

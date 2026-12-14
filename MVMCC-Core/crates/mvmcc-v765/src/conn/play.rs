@@ -4,20 +4,28 @@ use std::time::{Duration, Instant};
 
 use mvmcc_chat::spans_to_plain;
 use mvmcc_data::State;
-use mvmcc_proto::{random_bytes_16, Reader, Writer};
+use mvmcc_proto::{random_bytes_16, ProtoError, Reader, Writer};
 use tokio::sync::mpsc;
 
 use super::Conn;
+use crate::packets::board;
 use crate::packets::chat::{disguised_chat, player_chat, SeenChat};
 use crate::packets::player_info::apply_player_info;
 use crate::packets::spawn::spawn_game_mode;
-use crate::packets::{brand, component_spans, read_component_spans, with_text_format};
+use crate::packets::{brand, read_component_spans, with_text_format};
 use crate::{send_status, Event, SessionError};
 
 /// How long to wait for the server to confirm our chat session before chatting anyway.
 const CHAT_SESSION_GRACE: Duration = Duration::from_secs(3);
 
 impl Conn {
+    async fn board_done(&mut self, decoded: Result<(), ProtoError>, events: &mpsc::Sender<Event>) {
+        match decoded {
+            Ok(()) => self.publish_board(events).await,
+            Err(err) => log::debug!("unreadable scoreboard packet: {err}"),
+        }
+    }
+
     pub(super) async fn on_play(
         &mut self,
         id: i32,
@@ -29,6 +37,9 @@ impl Conn {
             self.play = true;
             self.dead = false;
             self.reset_motion();
+            self.board.clear();
+            self.bars.clear();
+            self.publish_board(events).await;
             self.chat_ready = true;
             self.session_sent = None;
             // The server's list of pending messages starts empty with each entry.
@@ -188,9 +199,62 @@ impl Conn {
         }
         if self.is(id, State::Play, "minecraft:set_title_text")
             || self.is(id, State::Play, "minecraft:set_subtitle_text")
-            || self.is(id, State::Play, "minecraft:set_action_bar_text")
         {
             self.show_component(body, events).await;
+            return Ok(true);
+        }
+        if self.is(id, State::Play, "minecraft:boss_event") {
+            let json = self.quirks().json_text;
+            let decoded = mvmcc_chat::with_english(crate::english(self.version), || {
+                with_text_format(json, || board::boss(&mut self.bars, body))
+            });
+            self.board_done(decoded, events).await;
+            return Ok(true);
+        }
+        if self.is(id, State::Play, "minecraft:set_objective") {
+            let (json, formats) = (self.quirks().json_text, self.quirks().score_formats);
+            let decoded = mvmcc_chat::with_english(crate::english(self.version), || {
+                with_text_format(json, || board::objective(&mut self.board, body, formats))
+            });
+            self.board_done(decoded, events).await;
+            return Ok(true);
+        }
+        if self.is(id, State::Play, "minecraft:set_display_objective") {
+            let decoded = board::display(&mut self.board, body);
+            self.board_done(decoded, events).await;
+            return Ok(true);
+        }
+        if self.is(id, State::Play, "minecraft:set_score") {
+            let (json, formats) = (self.quirks().json_text, self.quirks().score_formats);
+            let decoded = mvmcc_chat::with_english(crate::english(self.version), || {
+                with_text_format(json, || {
+                    if formats {
+                        board::score(&mut self.board, body)
+                    } else {
+                        board::score_old(&mut self.board, body)
+                    }
+                })
+            });
+            self.board_done(decoded, events).await;
+            return Ok(true);
+        }
+        if self.is(id, State::Play, "minecraft:reset_score") {
+            let decoded = board::reset_score(&mut self.board, body);
+            self.board_done(decoded, events).await;
+            return Ok(true);
+        }
+        if self.is(id, State::Play, "minecraft:set_player_team") {
+            let json = self.quirks().json_text;
+            let decoded = mvmcc_chat::with_english(crate::english(self.version), || {
+                with_text_format(json, || board::team(&mut self.board, body))
+            });
+            self.board_done(decoded, events).await;
+            return Ok(true);
+        }
+        if self.is(id, State::Play, "minecraft:set_action_bar_text") {
+            if let Ok(spans) = self.in_english(|| read_component_spans(&mut Reader::new(body))) {
+                self.show_overlay(spans, events).await;
+            }
             return Ok(true);
         }
         if self.is(id, State::Play, "minecraft:player_combat_kill") {
@@ -279,9 +343,18 @@ impl Conn {
             return Ok(true);
         }
         if self.is(id, State::Play, "minecraft:system_chat") {
-            if let Ok(spans) = self.in_english(|| component_spans(body)) {
+            let read = self.in_english(|| {
+                let mut r = Reader::new(body);
+                let spans = read_component_spans(&mut r)?;
+                Ok::<_, mvmcc_proto::ProtoError>((spans, r.u8().is_ok_and(|b| b != 0)))
+            });
+            if let Ok((spans, overlay)) = read {
                 log::debug!("system chat: {}", spans_to_plain(&spans));
-                self.show_spans(spans, events).await;
+                if overlay {
+                    self.show_overlay(spans, events).await;
+                } else {
+                    self.show_spans(spans, events).await;
+                }
             }
             return Ok(true);
         }

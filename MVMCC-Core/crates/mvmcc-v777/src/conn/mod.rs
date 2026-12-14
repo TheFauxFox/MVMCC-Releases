@@ -60,6 +60,8 @@ struct Conn {
     cookies: HashMap<String, Vec<u8>>,
     transfer: Option<(String, u16)>,
     players: HashMap<[u8; 16], TabPlayer>,
+    board: mvmcc_common::Scoreboard,
+    bars: mvmcc_common::BossBars,
     /// The server's `minecraft:chat_type` registry; chat packets index into it.
     chat_types: Vec<ChatType>,
     /// Dead until the server respawns us (a `respawn` packet, or health above zero).
@@ -116,7 +118,7 @@ pub(crate) async fn run(
     loop {
         let stream = match current.take() {
             Some(stream) => stream,
-            None => crate::dial(&format!("{host}:{port}")).await?,
+            None => crate::dial(&mvmcc_common::join_host(&host, port)).await?,
         };
         let mut conn = Conn {
             link: Link::new(stream, carried_capture.take())?,
@@ -136,6 +138,8 @@ pub(crate) async fn run(
             cookies: std::mem::take(&mut carried_cookies),
             transfer: None,
             players: HashMap::new(),
+            board: mvmcc_common::Scoreboard::default(),
+            bars: mvmcc_common::BossBars::default(),
             chat_types: Vec::new(),
             dead: false,
             motion: Motion::new(),
@@ -280,10 +284,10 @@ impl Conn {
                 .await;
             }
             // Refused with a note rather than cut or split: a longer message is a kick.
-            Some(Command::Chat(text)) if chat::too_long(&text) => {
+            Some(Command::Chat(text)) if chat::too_long(&text).is_some() => {
                 let note = format!(
                     "Not sent: this server takes at most {} characters.",
-                    chat::MAX_CHAT
+                    chat::too_long(&text).unwrap_or(chat::MAX_CHAT)
                 );
                 self.show_spans(vec![plain_span(&note)], events).await;
             }
@@ -312,6 +316,11 @@ impl Conn {
             // The server wrote it, so it never carries our signature (as in vanilla).
             Some(Command::ClickCommand(text)) => {
                 let line = mvmcc_common::clicked_line(&text);
+                if let Some(limit) = chat::too_long(&line) {
+                    let note = format!("Not sent: this server takes at most {limit} characters.");
+                    self.show_spans(vec![plain_span(&note)], events).await;
+                    return Ok(true);
+                }
                 if self.click_needs_signature(&line) {
                     log::info!("clicked command held back: it would be signed");
                     events
@@ -448,13 +457,24 @@ impl Conn {
     pub(super) fn remove_players(&mut self, body: &[u8]) -> Result<(), ProtoError> {
         let mut reader = Reader::new(body);
         let count = reader.varint()?;
-        if !(0..=1024).contains(&count) {
-            return Err(ProtoError::NegativeLength);
+        if !(0..=65_536).contains(&count) {
+            return Err(ProtoError::OutOfRange);
         }
         for _ in 0..count {
             self.players.remove(&reader.uuid()?);
         }
         Ok(())
+    }
+
+    /// Sends the sidebar and boss bars, when they changed.
+    pub(super) async fn publish_board(&mut self, events: &mpsc::Sender<Event>) {
+        let frame = self.link.frame;
+        if let Some(sidebar) = self.board.update() {
+            events.send(Event::Sidebar { sidebar, frame }).await.ok();
+        }
+        if let Some(bars) = self.bars.update() {
+            events.send(Event::BossBars { bars, frame }).await.ok();
+        }
     }
 
     pub(super) async fn publish_players(&self, events: &mpsc::Sender<Event>) {
@@ -516,6 +536,18 @@ impl Conn {
                 .await
                 .ok();
         }
+    }
+
+    pub(super) async fn show_overlay(&self, spans: Vec<Span>, events: &mpsc::Sender<Event>) {
+        let plain = spans_to_plain(&spans);
+        events
+            .send(Event::Overlay {
+                plain,
+                spans,
+                frame: self.link.frame,
+            })
+            .await
+            .ok();
     }
 
     pub(super) async fn show_spans(&self, spans: Vec<Span>, events: &mpsc::Sender<Event>) {
@@ -684,7 +716,7 @@ impl Conn {
         let mut reader = Reader::new(body);
         let key = reader.string(32767)?;
         let payload = reader.byte_array(5120)?;
-        self.cookies.insert(key, payload);
+        remember_cookie(&mut self.cookies, key, payload);
         Ok(())
     }
 
@@ -698,5 +730,34 @@ impl Conn {
         log::info!("server transferred us to {host}:{port}");
         self.transfer = Some((host, port as u16));
         Ok(())
+    }
+}
+
+/// Most cookies kept (they are carried across transfers); a server that sends more gets
+/// the new ones ignored, an existing key is still replaced.
+const MAX_COOKIES: usize = 64;
+
+fn remember_cookie(cookies: &mut HashMap<String, Vec<u8>>, key: String, payload: Vec<u8>) {
+    if cookies.len() >= MAX_COOKIES && !cookies.contains_key(&key) {
+        log::warn!("cookie {key:?} ignored: {MAX_COOKIES} are already stored");
+        return;
+    }
+    cookies.insert(key, payload);
+}
+
+#[cfg(test)]
+mod cookie_tests {
+    use super::*;
+
+    #[test]
+    fn cookies_stop_at_a_limit_but_existing_ones_update() {
+        let mut cookies = HashMap::new();
+        for i in 0..MAX_COOKIES + 10 {
+            remember_cookie(&mut cookies, format!("k{i}"), vec![1]);
+        }
+        assert_eq!(cookies.len(), MAX_COOKIES);
+        remember_cookie(&mut cookies, "k0".into(), vec![2]);
+        assert_eq!(cookies["k0"], vec![2]);
+        assert!(!cookies.contains_key(&format!("k{MAX_COOKIES}")));
     }
 }

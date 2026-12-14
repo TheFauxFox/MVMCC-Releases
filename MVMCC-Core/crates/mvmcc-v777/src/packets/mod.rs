@@ -1,5 +1,6 @@
 //! Wire encoders and decoders for individual Minecraft packets.
 
+pub(crate) mod board;
 pub(crate) mod chat;
 pub(crate) mod commands;
 pub(crate) mod player_info;

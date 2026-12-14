@@ -51,7 +51,7 @@ impl Server {
 
     async fn system(&mut self, json: &str, above_hotbar: bool) {
         let mut line = text(json);
-        line.push(u8::from(above_hotbar));
+        line.push(if above_hotbar { 2 } else { 0 });
         self.send("minecraft:system_chat", &line).await;
     }
 

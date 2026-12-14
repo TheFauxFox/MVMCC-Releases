@@ -24,6 +24,16 @@ MVMCC-UI ──events/commands──► MVMCC-Core ──Minecraft protocol─�
                  MVMCC-CI drives Core against real servers
 ```
 
+## Privacy
+
+What the app stores and what it contacts, besides the servers you join:
+
+- **Sign-in:** Microsoft, Xbox and Mojang services, to sign in and to join online servers. Accounts are saved in `%APPDATA%\MVMCC\accounts`, encrypted with a key kept in Windows Credential Manager. That stops a copied data folder from being read elsewhere; it does not protect against malware running as you.
+- **Player heads:** for every player on a tab list, the player's UUID is requested from crafatar.com, then mc-heads.net, then minotar.net. Those services see your IP address and which UUIDs you look up. Heads are cached for 24 hours.
+- **Updates:** at start the app asks GitHub for the newest release of this repository. Switch it off in Settings. Downloads are checked against a signature before they are kept.
+- **Chat logs:** every server's chat, whispers included, is written as plain text to `%APPDATA%\MVMCC\logs` and never deleted by the app. What you type is not logged, so a `/login` password does not land there. Anyone who can read your files can read the logs.
+- **Only when you pick them:** a chat language (downloaded from Mojang) and a chat font (from Google Fonts).
+
 ## Building
 
 You need a recent stable Rust toolchain. Build the app from its folder, since it depends on Core by relative path:

@@ -43,6 +43,11 @@ pub(crate) struct Quirks {
     /// From 1.21 a chat type is sent as one more than its registry position, leaving 0
     /// for one written out in the packet.
     pub chat_type_from_one: bool,
+    /// From 1.21.5 a team's name tag and collision settings are numbers, not words.
+    pub team_enums: bool,
+    /// From 26.2 a team's prefix and suffix come before its settings, and its colour
+    /// is optional.
+    pub team_text_first: bool,
 }
 
 impl Quirks {
@@ -53,6 +58,8 @@ impl Quirks {
             chat_checksum: version >= 770,
             chat_counter: version >= 770,
             chat_type_from_one: version >= 767,
+            team_enums: version >= 770,
+            team_text_first: version >= 776,
         }
     }
 }

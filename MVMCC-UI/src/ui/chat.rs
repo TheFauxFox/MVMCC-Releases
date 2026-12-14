@@ -17,7 +17,7 @@ use crate::store;
 use crate::style::{self, MONO, SEMIBOLD};
 use crate::theme;
 use crate::ui::widgets::{
-    CHAT_SIZE, chat_text, dot, first_line, hrule, marked_chat_text, vitals_view,
+    CHAT_SIZE, boss_bars, chat_text, dot, first_line, hrule, marked_chat_text, vitals_view,
 };
 
 /// The nick column fits the widest nick of the last `NICK_LINES` lines, within these
@@ -68,6 +68,12 @@ pub fn view<'a>(app: &'a App, tab: &'a Tab) -> Element<'a, Message> {
                 .color(style::colours().faint),
         );
     }
+    topic = topic.push(
+        button(text(if tab.muted { "Unmute" } else { "Mute" }).size(12))
+            .padding([4, 10])
+            .style(style::flat)
+            .on_press(Message::ToggleMute(tab.id)),
+    );
     if let Some(index) = app.server_index(&tab.address) {
         topic = topic.push(
             button(text("Options").size(12))
@@ -78,6 +84,7 @@ pub fn view<'a>(app: &'a App, tab: &'a Tab) -> Element<'a, Message> {
     }
 
     let compact = app.settings.compact;
+    let h12 = app.settings.clock_12h;
     let query = tab.find.as_deref().unwrap_or_default();
     // Newest first, so a search stops once it has a page.
     let mut lines: Vec<&Line> = tab.visible_lines().rev().take(tab.shown).collect();
@@ -85,12 +92,22 @@ pub fn view<'a>(app: &'a App, tab: &'a Tab) -> Element<'a, Message> {
     let none_found = !query.is_empty() && lines.is_empty();
     let log = scrollable(
         Column::with_children({
-            let (width, time) = (nick_width(tab), time_width());
-            lines.into_iter().map(move |line| {
+            let (width, time) = (nick_width(tab), time_width(h12));
+            lines.into_iter().flat_map(move |line| {
                 let copied = app.copied == Some((tab.id, line.id));
-                mouse_area(line_view(tab.id, width, time, compact, copied, query, line))
-                    .on_right_press(Message::CopyLine(tab.id, line.id))
-                    .into()
+                let divider = (tab.divider == Some(line.id)).then(new_messages);
+                let row = mouse_area(line_view(
+                    tab.id,
+                    (width, time),
+                    clock(line.at, h12),
+                    compact,
+                    copied,
+                    query,
+                    line,
+                ))
+                .on_right_press(Message::CopyLine(tab.id, line.id))
+                .into();
+                divider.into_iter().chain([row])
             })
         })
         .spacing(if compact { 0 } else { 2 })
@@ -183,6 +200,9 @@ pub fn view<'a>(app: &'a App, tab: &'a Tab) -> Element<'a, Message> {
             .style(style::pane),
         hrule(),
     ];
+    if let Some(bars) = boss_bars(tab) {
+        page = page.push(bars).push(hrule());
+    }
     if app.whisper_options(&tab.address, &tab.who).is_some() && !tab.threads.is_empty() {
         page = page.push(thread_bar(tab)).push(hrule());
     }
@@ -197,6 +217,18 @@ pub fn view<'a>(app: &'a App, tab: &'a Tab) -> Element<'a, Message> {
         None => hrule(),
     };
     page = page.push(log).push(edge);
+    if let Some((spans, _)) = &tab.overlay {
+        page = page.push(
+            container(
+                text(spans_to_plain(spans))
+                    .size(13)
+                    .color(style::colours().muted),
+            )
+            .padding([3, 14])
+            .width(Fill)
+            .style(style::pane),
+        );
+    }
     if let Some(hints) = completion_hints(tab) {
         page = page.push(hints);
     }
@@ -210,6 +242,19 @@ pub fn view<'a>(app: &'a App, tab: &'a Tab) -> Element<'a, Message> {
 }
 
 /// The box that narrows the log to the lines containing what is typed.
+fn new_messages<'a>() -> Element<'a, Message> {
+    row![
+        container(space().width(Fill).height(1)).style(style::rule),
+        text("New messages")
+            .size(11)
+            .color(style::colours().mention),
+        container(space().width(Fill).height(1)).style(style::rule),
+    ]
+    .spacing(8)
+    .align_y(Center)
+    .into()
+}
+
 fn find_bar<'a>(id: TabId, query: &str, none_found: bool) -> Element<'a, Message> {
     let mut bar = row![
         text_input("Find in this chat", query)
@@ -393,19 +438,31 @@ fn nick_char() -> f32 {
     }
 }
 
+fn clock(at: chrono::NaiveTime, h12: bool) -> String {
+    at.format(if h12 { "%I:%M %p" } else { "%H:%M" })
+        .to_string()
+}
+
 /// Room for the time at the start of a line.
-fn time_width() -> f32 {
-    const DEFAULT: f32 = 46.0;
+fn time_width(h12: bool) -> f32 {
+    let (default, sample) = if h12 {
+        (66.0, "00:00 PM")
+    } else {
+        (46.0, "00:00")
+    };
     match font::current() {
-        Some(_) => DEFAULT.max(font::width("00:00", 12.0, font::chat(Font::DEFAULT)) + 6.0),
-        None => DEFAULT,
+        Some(_) => f32::max(
+            default,
+            font::width(sample, 12.0, font::chat(Font::DEFAULT)) + 6.0,
+        ),
+        None => default,
     }
 }
 
 fn line_view<'a>(
     tab: TabId,
-    nick_width: f32,
-    time_width: f32,
+    (nick_width, time_width): (f32, f32),
+    clock: String,
     compact: bool,
     copied: bool,
     find: &str,
@@ -565,7 +622,7 @@ fn line_view<'a>(
     };
     let row = row![
         container(
-            text(line.time.as_str())
+            text(clock)
                 .font(time_font)
                 .size(12)
                 .color(style::colours().faint)

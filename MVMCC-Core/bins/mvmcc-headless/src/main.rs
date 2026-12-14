@@ -12,7 +12,7 @@ use std::sync::Arc;
 use mvmcc_auth::load_session;
 use mvmcc_core::{
     connect_account_as, connect_offline_as, connect_online_as, retryable_kick, set_capture,
-    Backoff, CaptureConfig, Event, SessionError, STABLE_AFTER,
+    spans_to_plain, Backoff, CaptureConfig, Event, SessionError, STABLE_AFTER,
 };
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -259,6 +259,7 @@ async fn session(
                 eprintln!("status: {text} (frame {frame})");
             }
             Event::Chat { plain, .. } => println!("{plain}"),
+            Event::Overlay { .. } | Event::BossBars { .. } | Event::Sidebar { .. } => {}
             Event::Kicked {
                 reason, key, frame, ..
             } => {
@@ -307,6 +308,9 @@ fn append_jsonl(path: &str, event: &Event) {
     let line = match event {
         Event::Status { text, frame } => json!({"kind": "status", "text": text, "frame": frame}),
         Event::Chat { plain, frame, .. } => json!({"kind": "chat", "plain": plain, "frame": frame}),
+        Event::Overlay { plain, frame, .. } => {
+            json!({"kind": "overlay", "plain": plain, "frame": frame})
+        }
         Event::Kicked { reason, frame, .. } => {
             json!({"kind": "kicked", "reason": reason, "frame": frame})
         }
@@ -319,6 +323,31 @@ fn append_jsonl(path: &str, event: &Event) {
         }
         Event::Players { names, frame, .. } => {
             json!({"kind": "players", "names": names, "frame": frame})
+        }
+        Event::BossBars { bars, frame } => {
+            let bars: Vec<_> = bars
+                .iter()
+                .map(|bar| {
+                    json!({
+                        "title": spans_to_plain(&bar.title),
+                        "health": bar.health,
+                        "color": format!("{:?}", bar.color),
+                        "notches": bar.notches,
+                    })
+                })
+                .collect();
+            json!({"kind": "bossbars", "bars": bars, "frame": frame})
+        }
+        Event::Sidebar { sidebar, frame } => {
+            let sidebar = sidebar.as_ref().map(|sidebar| {
+                let lines: Vec<_> = sidebar
+                    .lines
+                    .iter()
+                    .map(|line| json!({"text": spans_to_plain(&line.spans), "score": line.score}))
+                    .collect();
+                json!({"title": spans_to_plain(&sidebar.title), "lines": lines})
+            });
+            json!({"kind": "sidebar", "sidebar": sidebar, "frame": frame})
         }
         Event::Died { frame, .. } => json!({"kind": "died", "frame": frame}),
         Event::Respawned { frame } => json!({"kind": "respawned", "frame": frame}),

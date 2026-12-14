@@ -5,6 +5,7 @@
 //! chat and commands are one plain string. Online mode encrypts the connection and
 //! proves the account once, at login.
 
+mod board;
 mod motion;
 mod packets;
 
@@ -17,12 +18,12 @@ use mvmcc_common::capture::Capture;
 use mvmcc_common::services::{post_join, undashed};
 use mvmcc_common::{
     offline_uuid, send_status, ChatMode, ChatSource, ClientSettings, Command, Event, Join, Link,
-    SessionError,
+    Scoreboard, SessionError,
 };
 use mvmcc_data::{protocol, Direction, State};
 use mvmcc_proto::{
     minecraft_hex_digest, random_bytes_16, rsa_pkcs1_encrypt, AesCfb8Decrypt, AesCfb8Encrypt,
-    Compression, Frame, Reader, Writer,
+    Compression, Frame, ProtoError, Reader, Writer,
 };
 use tokio::sync::mpsc;
 
@@ -75,6 +76,7 @@ struct Conn {
     play: bool,
     queued: Vec<String>,
     players: TabList,
+    board: Scoreboard,
     motion: Motion,
     dead: bool,
     settings: ClientSettings,
@@ -116,6 +118,7 @@ pub async fn run(join: Join) -> Result<(), SessionError> {
         play: false,
         queued: Vec::new(),
         players: TabList::default(),
+        board: Scoreboard::default(),
         motion: Motion::new(),
         dead: false,
         settings: ClientSettings::default(),
@@ -283,6 +286,7 @@ impl Conn {
             "minecraft:set_compression" => self.set_compression(body)?,
             "minecraft:chat" => {
                 match with_english(english(), || packets::chat(body, &self.players, &self.name)) {
+                    Ok(line) if packets::chat_overlay(body) => self.show_overlay(line.spans).await,
                     Ok(line) => self.show(line).await,
                     Err(err) => log::debug!("unreadable chat: {err}"),
                 }
@@ -305,6 +309,10 @@ impl Conn {
                 }
                 Err(err) => log::debug!("unreadable player list: {err}"),
             },
+            "minecraft:set_objective" => self.on_board(board::objective, body).await,
+            "minecraft:set_display_objective" => self.on_board(board::display, body).await,
+            "minecraft:set_score" => self.on_board(board::score, body).await,
+            "minecraft:set_player_team" => self.on_board(board::team, body).await,
             "minecraft:player_position" => {
                 if let Some(reply) = self.motion.teleport(body)? {
                     self.send("minecraft:move_player_pos_rot", reply).await?;
@@ -367,6 +375,8 @@ impl Conn {
         self.motion.game_mode = i32::from(mode & 0x07);
         self.dead = false;
         self.players = TabList::default();
+        self.board.clear();
+        self.publish_board().await;
         self.play = true;
         log::info!("entered play");
         self.send_settings().await?;
@@ -385,6 +395,35 @@ impl Conn {
     async fn send_settings(&mut self) -> Result<(), SessionError> {
         let body = packets::client_settings(&self.settings);
         self.send("minecraft:client_information", body).await
+    }
+
+    async fn on_board(
+        &mut self,
+        decode: fn(&mut Scoreboard, &[u8]) -> Result<(), ProtoError>,
+        body: &[u8],
+    ) {
+        match decode(&mut self.board, body) {
+            Ok(()) => self.publish_board().await,
+            Err(err) => log::debug!("unreadable scoreboard packet: {err}"),
+        }
+    }
+
+    async fn publish_board(&mut self) {
+        if let Some(sidebar) = self.board.update() {
+            let frame = self.link.frame;
+            self.emit(Event::Sidebar { sidebar, frame }).await;
+        }
+    }
+
+    async fn show_overlay(&mut self, spans: Vec<Span>) {
+        let plain = spans_to_plain(&spans);
+        let frame = self.link.frame;
+        self.emit(Event::Overlay {
+            plain,
+            spans,
+            frame,
+        })
+        .await;
     }
 
     async fn show(&mut self, line: ChatLine) {

@@ -80,6 +80,17 @@ pub async fn poll_device_code(
     http: &mut impl AuthHttp,
     device: &DeviceCode,
 ) -> Result<MicrosoftToken, AuthError> {
+    poll(http, device, Duration::from_secs(1), Duration::from_secs(5)).await
+}
+
+/// `floor` is the shortest wait between polls; `step` is what `slow_down` adds (RFC 8628).
+pub(crate) async fn poll(
+    http: &mut impl AuthHttp,
+    device: &DeviceCode,
+    floor: Duration,
+    step: Duration,
+) -> Result<MicrosoftToken, AuthError> {
+    let mut wait = Duration::from_secs(device.interval).max(floor);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(device.expires_in.max(1));
     let body = form(&[
         ("client_id", SWITCH_CLIENT_ID),
@@ -91,7 +102,6 @@ pub async fn poll_device_code(
         if tokio::time::Instant::now() >= deadline {
             return Err(AuthError::Message("device code expired".into()));
         }
-        let wait = Duration::from_secs(device.interval);
         if !wait.is_zero() {
             tokio::time::sleep(wait).await;
         }
@@ -106,8 +116,13 @@ pub async fn poll_device_code(
             .await?;
         let json = serde_json::from_str::<Value>(&response.body)
             .map_err(|err| AuthError::Message(err.to_string()))?;
-        if json.get("error").and_then(Value::as_str) == Some("authorization_pending") {
-            continue;
+        match json.get("error").and_then(Value::as_str) {
+            Some("authorization_pending") => continue,
+            Some("slow_down") => {
+                wait += step;
+                continue;
+            }
+            _ => {}
         }
         if let Some(error) = json.get("error").and_then(Value::as_str) {
             return Err(AuthError::Message(error.into()));

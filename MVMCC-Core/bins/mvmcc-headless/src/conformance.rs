@@ -235,7 +235,10 @@ async fn wait_alive(events: &mut tokio::sync::mpsc::Receiver<Event>, duration: D
             Ok(Some(
                 Event::Status { .. }
                 | Event::Chat { .. }
+                | Event::Overlay { .. }
                 | Event::Players { .. }
+                | Event::BossBars { .. }
+                | Event::Sidebar { .. }
                 | Event::Died { .. }
                 | Event::Respawned { .. }
                 | Event::Vitals { .. }
@@ -244,6 +247,23 @@ async fn wait_alive(events: &mut tokio::sync::mpsc::Receiver<Event>, duration: D
             )) => {}
         }
     }
+}
+
+/// The title, then one `name: score` line each.
+fn sidebar_text(sidebar: Option<&mvmcc_core::Sidebar>) -> String {
+    let Some(sidebar) = sidebar else {
+        return String::new();
+    };
+    let mut out = mvmcc_core::spans_to_plain(&sidebar.title);
+    for line in &sidebar.lines {
+        out.push('\n');
+        out.push_str(&mvmcc_core::spans_to_plain(&line.spans));
+        if let Some(score) = &line.score {
+            out.push_str(": ");
+            out.push_str(score);
+        }
+    }
+    out
 }
 
 async fn wait_for(
@@ -273,9 +293,18 @@ async fn wait_for(
                 spans = with_spans.then_some(styled);
                 ("chat", plain, frame)
             }
+            Event::Overlay { plain, frame, .. } => ("overlay", plain, frame),
             Event::Kicked { reason, frame, .. } => ("kick", reason, frame),
             Event::Error { message, frame, .. } => ("error", message, frame),
             Event::CommandHeld { command, frame } => ("held", command, frame),
+            Event::Sidebar { sidebar, frame } => ("sidebar", sidebar_text(sidebar.as_ref()), frame),
+            Event::BossBars { bars, frame } => {
+                let titles: Vec<String> = bars
+                    .iter()
+                    .map(|bar| mvmcc_core::spans_to_plain(&bar.title))
+                    .collect();
+                ("bossbar", titles.join("\n"), frame)
+            }
             Event::Players { .. }
             | Event::Died { .. }
             | Event::Respawned { .. }

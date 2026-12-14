@@ -10,8 +10,11 @@ use crate::packets::chat::{
 };
 use crate::{unix_millis, SessionError};
 
-/// The longest chat message the server reads, in UTF-16 units. Commands may be longer.
+/// The longest chat message the server reads, in UTF-16 units.
 pub(super) const MAX_CHAT: usize = 256;
+/// The longest command it reads (without the slash): past it the packet is refused, and
+/// past 8 MiB the session ends.
+pub(super) const MAX_COMMAND: usize = 32767;
 
 /// A typed line without what the server disconnects for: control characters and the
 /// formatting sign.
@@ -21,11 +24,16 @@ fn sendable(text: &str) -> String {
         .collect()
 }
 
-/// Whether a line is plain chat the server would disconnect us for sending.
-pub(super) fn too_long(text: &str) -> bool {
+/// The limit a line goes over, if it is chat or a command the server would disconnect us
+/// for sending.
+pub(super) fn too_long(text: &str) -> Option<usize> {
     let text = sendable(text);
     let text = text.trim();
-    !text.starts_with('/') && text.encode_utf16().count() > MAX_CHAT
+    let (body, limit) = match text.strip_prefix('/') {
+        Some(command) => (command, MAX_COMMAND),
+        None => (text, MAX_CHAT),
+    };
+    (body.encode_utf16().count() > limit).then_some(limit)
 }
 
 impl Conn {
@@ -207,5 +215,23 @@ impl Conn {
         out.byte_array(profile.key.spki());
         out.byte_array(&profile.certificate);
         out.into_vec()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_and_commands_have_their_own_limits() {
+        assert_eq!(too_long(&"a".repeat(MAX_CHAT)), None);
+        assert_eq!(too_long(&"a".repeat(MAX_CHAT + 1)), Some(MAX_CHAT));
+        // Over the chat limit, still a command the server reads.
+        assert_eq!(too_long(&format!("/{}", "a".repeat(1000))), None);
+        assert_eq!(too_long(&format!("/{}", "a".repeat(MAX_COMMAND))), None);
+        assert_eq!(
+            too_long(&format!("/{}", "a".repeat(MAX_COMMAND + 1))),
+            Some(MAX_COMMAND)
+        );
     }
 }

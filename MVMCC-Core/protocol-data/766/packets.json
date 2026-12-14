@@ -128,6 +128,9 @@
   },
   "play": {
     "clientbound": {
+      "minecraft:boss_event": {
+        "protocol_id": 10
+      },
       "minecraft:chunk_batch_finished": {
         "protocol_id": 12
       },
@@ -182,6 +185,9 @@
       "minecraft:player_position": {
         "protocol_id": 64
       },
+      "minecraft:reset_score": {
+        "protocol_id": 68
+      },
       "minecraft:resource_pack_push": {
         "protocol_id": 70
       },
@@ -194,8 +200,20 @@
       "minecraft:set_carried_item": {
         "protocol_id": 83
       },
+      "minecraft:set_display_objective": {
+        "protocol_id": 87
+      },
       "minecraft:set_health": {
         "protocol_id": 93
+      },
+      "minecraft:set_objective": {
+        "protocol_id": 94
+      },
+      "minecraft:set_player_team": {
+        "protocol_id": 96
+      },
+      "minecraft:set_score": {
+        "protocol_id": 97
       },
       "minecraft:set_subtitle_text": {
         "protocol_id": 99

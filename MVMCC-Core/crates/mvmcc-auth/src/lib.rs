@@ -93,17 +93,23 @@ pub trait AuthHttp {
     ) -> impl std::future::Future<Output = Result<HttpResponse, AuthError>> + Send;
 }
 
+/// A request that stalls fails instead of hanging a sign-in or a join forever.
+pub(crate) fn client() -> Result<reqwest::Client, AuthError> {
+    reqwest::Client::builder()
+        .user_agent("MVMCC")
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|err| AuthError::Message(err.to_string()))
+}
+
 pub struct LiveHttp {
     client: reqwest::Client,
 }
 
 impl LiveHttp {
     pub fn new() -> Result<Self, AuthError> {
-        Ok(Self {
-            client: reqwest::Client::builder()
-                .build()
-                .map_err(|err| AuthError::Message(err.to_string()))?,
-        })
+        Ok(Self { client: client()? })
     }
 }
 
@@ -229,6 +235,41 @@ mod tests {
                 .pop()
                 .ok_or_else(|| AuthError::Message("no scripted response left".into()))
         }
+    }
+
+    #[tokio::test]
+    async fn slow_down_adds_to_the_wait_and_polling_goes_on() {
+        let reply = |body: &str| HttpResponse {
+            status: 400,
+            body: body.into(),
+        };
+        let mut script = Script {
+            responses: vec![
+                HttpResponse {
+                    status: 200,
+                    body: r#"{"access_token":"a","refresh_token":"r","expires_in":1}"#.into(),
+                },
+                reply(r#"{"error":"slow_down"}"#),
+                reply(r#"{"error":"authorization_pending"}"#),
+            ],
+            seen: Vec::new(),
+        };
+        let device = DeviceCode {
+            user_code: String::new(),
+            device_code: "d".into(),
+            verification_uri: String::new(),
+            expires_in: 60,
+            interval: 0,
+        };
+        let step = std::time::Duration::from_millis(80);
+        let started = std::time::Instant::now();
+        let token = microsoft::poll(&mut script, &device, std::time::Duration::ZERO, step)
+            .await
+            .unwrap();
+        assert_eq!(token.access_token, "a");
+        assert_eq!(script.seen.len(), 3);
+        // Pending, then slow_down: only the poll after it waited the extra step.
+        assert!(started.elapsed() >= step, "{:?}", started.elapsed());
     }
 
     #[tokio::test]

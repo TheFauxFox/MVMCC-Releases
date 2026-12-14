@@ -2,6 +2,8 @@
 
 use super::*;
 
+const OVERLAY_SHOWN: Duration = Duration::from_secs(5);
+
 impl App {
     pub(super) fn update_tabs(&mut self, message: Message) -> Task<Message> {
         match message {
@@ -10,6 +12,7 @@ impl App {
                 self.send(LinkCmd::Disconnect { tab: id });
                 let position = self.tabs.iter().position(|tab| tab.id == id);
                 self.tabs.retain(|tab| tab.id != id);
+                self.remember_open_tabs();
                 if self.view == View::Tab(id) {
                     self.view = match position.and_then(|p| self.tabs.get(p.saturating_sub(1))) {
                         Some(tab) => View::Tab(tab.id),
@@ -36,7 +39,44 @@ impl App {
                 }
             }
             Message::StayActiveTick(now) => self.stay_active_tick(now),
+            Message::OutboxTick(now) => {
+                let ids: Vec<TabId> = self
+                    .tabs
+                    .iter()
+                    .filter(|tab| !tab.outbox.is_empty())
+                    .map(|tab| tab.id)
+                    .collect();
+                for id in ids {
+                    self.drain_outbox(id, now);
+                }
+            }
+            Message::OverlayTick(now) => {
+                for tab in &mut self.tabs {
+                    if tab
+                        .overlay
+                        .as_ref()
+                        .is_some_and(|(_, at)| now.saturating_duration_since(*at) >= OVERLAY_SHOWN)
+                    {
+                        tab.overlay = None;
+                    }
+                }
+            }
             Message::TogglePlayers => self.players_open = !self.players_open,
+            Message::SplitPress => self.split_drag = Some(None),
+            Message::SplitMove(x) => {
+                if let Some(drag) = &mut self.split_drag {
+                    let (from_w, from_x) =
+                        *drag.get_or_insert((crate::ui::players::width(&self.settings), x));
+                    self.settings.players_width = (from_w + from_x - x)
+                        .clamp(crate::ui::players::MIN_WIDTH, crate::ui::players::MAX_WIDTH)
+                        as u16;
+                }
+            }
+            Message::SplitEnd => {
+                if self.split_drag.take().is_some() {
+                    self.save_settings();
+                }
+            }
 
             Message::LogScrolled(id, from_top, from_bottom) => {
                 if let Some(tab) = self.tab_mut(id) {
@@ -84,7 +124,7 @@ impl App {
                     Some(name) if !text.starts_with('/') => format!("/msg {name} {text}"),
                     _ => text,
                 };
-                self.send(LinkCmd::Chat { tab: id, text });
+                self.queue_chat(id, text);
             }
             Message::ChatClick(id, click) => return self.chat_click(id, click),
             Message::Respawn(id) => {
@@ -97,6 +137,13 @@ impl App {
                 self.copied.take_if(|copied| *copied == (id, line));
             }
             Message::ToggleIgnore(id, name) => self.toggle_ignore(id, name),
+            Message::ToggleMute(id) => {
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.muted = !tab.muted;
+                    tab.unread = false;
+                    tab.mentioned = false;
+                }
+            }
             Message::ShowThread(id, name) => {
                 if let Some(tab) = self.tab_mut(id) {
                     tab.open_thread(name);
@@ -109,14 +156,9 @@ impl App {
                 }
                 self.menu_open = false;
                 self.show_tab(id);
-                return iced::window::latest().then(|window| match window {
-                    Some(window) => Task::batch([
-                        iced::window::minimize(window, false),
-                        iced::window::gain_focus(window),
-                    ]),
-                    None => Task::none(),
-                });
+                return raise_window();
             }
+            Message::RaiseWindow => return raise_window(),
             _ => unreachable!("App::update routes only this group's messages here"),
         }
         Task::none()
@@ -271,12 +313,20 @@ impl App {
     /// run (or wait in the chat box while they can't be sent), suggestions fill the chat
     /// box, and copy actions go to the clipboard.
     pub(super) fn chat_click(&mut self, id: TabId, click: Click) -> Task<Message> {
-        log::info!("chat click: {click:?}");
+        log::info!(
+            "chat click: {}",
+            match &click {
+                Click::OpenUrl(_) => "open url",
+                Click::RunCommand(_) => "run command",
+                Click::SuggestCommand(_) => "suggest command",
+                Click::CopyToClipboard(_) => "copy",
+            }
+        );
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
         match click {
-            Click::OpenUrl(url) => open_url(&url),
+            Click::OpenUrl(url) => self.link_confirm = Some(url),
             Click::CopyToClipboard(value) => return iced::clipboard::write(value),
             Click::SuggestCommand(text) => {
                 tab.draft = text;
@@ -324,15 +374,40 @@ impl App {
         if tab.who.name().eq_ignore_ascii_case(&name) {
             return;
         }
+        let listed = tab
+            .players
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(&name))
+            .filter(|p| !p.id.is_empty())
+            .map(|p| p.id.clone());
         let note = match self.server_index(&tab.address) {
             None => "Add this server to your list to ignore players.".to_string(),
             Some(index) => {
                 let server = &mut self.settings.servers[index];
-                let ignoring = !server.ignores(&name);
+                let ignoring = !server.ignores(&name)
+                    && !listed.as_deref().is_some_and(|id| server.ignores_id(id));
                 if ignoring {
                     server.ignored.push(name.clone());
+                    if let Some(id) = listed {
+                        server.ignored_ids.push((id, name.clone()));
+                    }
                 } else {
-                    server.ignored.retain(|i| !i.eq_ignore_ascii_case(&name));
+                    let by_id = listed.as_deref();
+                    let gone: Vec<String> = server
+                        .ignored_ids
+                        .iter()
+                        .filter(|(id, n)| {
+                            n.eq_ignore_ascii_case(&name) || Some(id.as_str()) == by_id
+                        })
+                        .map(|(_, n)| n.clone())
+                        .collect();
+                    server.ignored_ids.retain(|(id, n)| {
+                        !n.eq_ignore_ascii_case(&name) && Some(id.as_str()) != by_id
+                    });
+                    server.ignored.retain(|i| {
+                        !i.eq_ignore_ascii_case(&name)
+                            && !gone.iter().any(|g| g.eq_ignore_ascii_case(i))
+                    });
                 }
                 self.save_settings();
                 if ignoring {
@@ -360,14 +435,21 @@ impl App {
             return false;
         }
         let server = &self.settings.servers[index];
-        // Plugin chat names no sender: take the name the line was split at.
+        // Plugin chat may name no sender, or not the player who spoke: the name the
+        // line was split at counts too.
         let split = match kind {
-            Kind::Player { plain_name, .. } if from.is_empty() => Some(plain_name),
+            Kind::Player { plain_name, .. } => Some(plain_name),
             _ => None,
         };
-        from.iter()
-            .chain(split)
-            .any(|name| !name.eq_ignore_ascii_case(tab.who.name()) && server.ignores(name))
+        from.iter().chain(split).any(|name| {
+            !name.eq_ignore_ascii_case(tab.who.name())
+                && (server.ignores(name)
+                    || tab
+                        .players
+                        .iter()
+                        .find(|p| p.name.eq_ignore_ascii_case(name))
+                        .is_some_and(|p| server.ignores_id(&p.id)))
+        })
     }
 
     pub(super) fn on_link(&mut self, event: LinkEvent) {
@@ -398,7 +480,7 @@ impl App {
             }
             LinkEvent::SignInFailed(reason) => {
                 if self.sign_in != SignIn::Idle {
-                    self.sign_in = SignIn::Failed(reason);
+                    self.sign_in = SignIn::Failed(problem::sign_in_failure(&reason));
                 }
             }
             LinkEvent::Ping { address, result } => {
@@ -480,6 +562,9 @@ impl App {
                 if next != Phase::Online {
                     tab.dead = None;
                     tab.vitals = None;
+                    tab.overlay = None;
+                    tab.bars.clear();
+                    tab.sidebar = None;
                 }
                 tab.phase = next;
             }
@@ -494,6 +579,11 @@ impl App {
                 tab.unread = !current;
             }
             TabEvent::Vitals { health, food } => tab.vitals = Some((health, food)),
+            TabEvent::BossBars(bars) => tab.bars = bars,
+            TabEvent::Sidebar(sidebar) => tab.sidebar = sidebar,
+            TabEvent::Overlay(spans) => {
+                tab.overlay = (!spans_to_plain(&spans).is_empty()).then(|| (spans, Instant::now()));
+            }
             TabEvent::CommandHeld(command) => {
                 // The user's own words are never replaced; the note names the command.
                 if tab.draft.trim().is_empty() {
@@ -532,20 +622,13 @@ impl App {
                     &spans_to_plain(&incoming.spans),
                 );
                 let (who, address) = (tab.who.clone(), tab.address.clone());
-                let with = self
-                    .whisper_options(&address, &who)
-                    .and_then(|options| whisper_partner(&options, &mut incoming));
+                let with = self.whisper_options(&address, &who).and_then(|options| {
+                    let players = self.tab(id).map_or(&[][..], |tab| &tab.players);
+                    whisper_partner(&options, &mut incoming, players)
+                });
                 let Some(tab) = self.tab_mut(id) else {
                     return;
                 };
-                // The server's spelling of a listed player's name.
-                let with = with.map(|name| {
-                    let listed = tab
-                        .players
-                        .iter()
-                        .find(|p| p.name.eq_ignore_ascii_case(&name));
-                    listed.map_or(name, |p| p.name.clone())
-                });
                 let chat_type = incoming.chat_type.clone();
                 // Who it is from: the sender's names, or the whisper partner's.
                 let mut from: Vec<String> = incoming
@@ -580,6 +663,11 @@ impl App {
                 tab.go_offline(problem::kicked(spans, joining));
                 tab.unread = !current;
                 tab.plan_retry(auto && retryable_kick(key.as_deref()), Instant::now());
+                if auto && barred_kick(key.as_deref()) {
+                    tab.push(Kind::Note(
+                        "Not reconnecting by itself after a ban or whitelist refusal. Use Reconnect to try again.".into(),
+                    ));
+                }
             }
             TabEvent::Failed { kind, message } => {
                 // A failure after a kick (the socket closing behind it) adds nothing.
@@ -597,11 +685,47 @@ impl App {
         }
     }
 
+    /// Sends a typed line now, or holds it when the tab has sent a burst lately.
+    fn queue_chat(&mut self, id: TabId, text: String) {
+        let Some(tab) = self.tab_mut(id) else {
+            return;
+        };
+        let was_waiting = !tab.outbox.is_empty();
+        tab.outbox.push_back(text);
+        self.drain_outbox(id, Instant::now());
+        if let Some(tab) = self.tab_mut(id)
+            && !was_waiting
+            && !tab.outbox.is_empty()
+        {
+            tab.push(Kind::Note(
+                "Sending more slowly so the server doesn't kick for spam.".into(),
+            ));
+        }
+    }
+
+    fn drain_outbox(&mut self, id: TabId, now: Instant) {
+        let mut out = Vec::new();
+        if let Some(tab) = self.tab_mut(id) {
+            tab.sent_at
+                .retain(|at| now.saturating_duration_since(*at) < SPAM_WINDOW);
+            while tab.sent_at.len() < SPAM_BURST
+                && let Some(text) = tab.outbox.pop_front()
+            {
+                tab.sent_at.push_back(now);
+                out.push(text);
+            }
+        }
+        for text in out {
+            self.send(LinkCmd::Chat { tab: id, text });
+        }
+    }
+
     pub(super) fn show_tab(&mut self, id: TabId) {
         self.view = View::Tab(id);
         if let Some(tab) = self.tab_mut(id) {
             tab.unread = false;
             tab.mentioned = false;
+            tab.divider_armed = true;
         }
     }
 
@@ -643,12 +767,16 @@ impl App {
         let mention = !highlights.is_empty() || chat_type == Some(chat::WHISPER_IN);
         let text = notification_text(&kind);
         tab.push_marked(kind, highlights, mention);
-        if !current {
+        if !current && tab.divider_armed {
+            tab.divider = tab.lines.last().map(|line| line.id);
+            tab.divider_armed = false;
+        }
+        if !current && !tab.muted {
             tab.unread = true;
             tab.mentioned |= mention;
         }
         let quiet = tab.notified_at.is_some_and(|at| at.elapsed() < NOTIFY_GAP);
-        if !mention || !notify || (focused && current) || quiet {
+        if !mention || !notify || tab.muted || (focused && current) || quiet {
             return;
         }
         tab.notified_at = Some(std::time::Instant::now());
@@ -714,28 +842,44 @@ pub fn open_url(url: &str) {
 pub(super) fn whisper_partner(
     options: &store::Whispers,
     line: &mut chat::Incoming,
+    players: &[crate::link::ListedPlayer],
 ) -> Option<String> {
     match line.chat_type.as_deref() {
-        Some(chat::WHISPER_IN) => line.sender.as_ref().map(|s| s.name.clone()),
+        Some(chat::WHISPER_IN) => line
+            .sender
+            .as_ref()
+            .map(|s| whisper::partner(&s.name, players)),
         Some(chat::WHISPER_OUT) => {
             let target = line.target.as_deref()?;
-            whisper::player_name(target).map(str::to_string)
+            Some(whisper::partner(target, players))
         }
         // Server text only: a player can't fake a whisper by typing one.
         _ if !line.from_player => {
             let plain = mvmcc_chat::spans_to_plain(&line.spans);
-            let (direction, name) = whisper::detect(options, &plain)?;
+            let (direction, name) = whisper::detect(options, &plain, players)?;
             line.chat_type = Some(match direction {
                 whisper::Direction::Incoming => chat::WHISPER_IN.into(),
                 whisper::Direction::Outgoing => chat::WHISPER_OUT.into(),
             });
-            Some(name.to_string())
+            Some(name)
         }
         _ => None,
     }
 }
 
 /// A chat line as one line of plain text, for a notification.
+/// Brings the window forward from the tray or the background.
+pub(super) fn raise_window() -> Task<Message> {
+    iced::window::latest().then(|window| match window {
+        Some(window) => Task::batch([
+            iced::window::set_mode(window, iced::window::Mode::Windowed),
+            iced::window::minimize(window, false),
+            iced::window::gain_focus(window),
+        ]),
+        None => Task::none(),
+    })
+}
+
 pub(super) fn notification_text(kind: &Kind) -> String {
     match kind {
         Kind::Player { name, body, .. } => {

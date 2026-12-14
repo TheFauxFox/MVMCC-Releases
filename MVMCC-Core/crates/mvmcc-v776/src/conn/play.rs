@@ -2,12 +2,13 @@
 
 use std::time::{Duration, Instant};
 
-use mvmcc_chat::{spans_to_plain, styled_text};
+use mvmcc_chat::spans_to_plain;
 use mvmcc_data::State;
-use mvmcc_proto::{random_bytes_16, Reader, Writer};
+use mvmcc_proto::{random_bytes_16, ProtoError, Reader, Writer};
 use tokio::sync::mpsc;
 
 use super::Conn;
+use crate::packets::board;
 use crate::packets::chat::{disguised_chat, player_chat, SeenChat};
 use crate::packets::player_info::apply_player_info;
 use crate::packets::spawn::spawn_game_mode;
@@ -18,6 +19,13 @@ use crate::{send_status, Event, SessionError};
 const CHAT_SESSION_GRACE: Duration = Duration::from_secs(3);
 
 impl Conn {
+    async fn board_done(&mut self, decoded: Result<(), ProtoError>, events: &mpsc::Sender<Event>) {
+        match decoded {
+            Ok(()) => self.publish_board(events).await,
+            Err(err) => log::debug!("unreadable scoreboard packet: {err}"),
+        }
+    }
+
     pub(super) async fn on_play(
         &mut self,
         id: i32,
@@ -29,6 +37,9 @@ impl Conn {
             self.play = true;
             self.dead = false;
             self.reset_motion();
+            self.board.clear();
+            self.bars.clear();
+            self.publish_board(events).await;
             self.chat_ready = true;
             self.session_sent = None;
             // The server's list of pending messages starts empty with each entry.
@@ -186,9 +197,53 @@ impl Conn {
         }
         if self.is(id, State::Play, "minecraft:set_title_text")
             || self.is(id, State::Play, "minecraft:set_subtitle_text")
-            || self.is(id, State::Play, "minecraft:set_action_bar_text")
         {
             self.show_component(body, events).await;
+            return Ok(true);
+        }
+        if self.is(id, State::Play, "minecraft:boss_event") {
+            let decoded = mvmcc_chat::with_english(crate::english(self.version), || {
+                board::boss(&mut self.bars, body)
+            });
+            self.board_done(decoded, events).await;
+            return Ok(true);
+        }
+        if self.is(id, State::Play, "minecraft:set_objective") {
+            let decoded = mvmcc_chat::with_english(crate::english(self.version), || {
+                board::objective(&mut self.board, body)
+            });
+            self.board_done(decoded, events).await;
+            return Ok(true);
+        }
+        if self.is(id, State::Play, "minecraft:set_display_objective") {
+            let decoded = board::display(&mut self.board, body);
+            self.board_done(decoded, events).await;
+            return Ok(true);
+        }
+        if self.is(id, State::Play, "minecraft:set_score") {
+            let decoded = mvmcc_chat::with_english(crate::english(self.version), || {
+                board::score(&mut self.board, body)
+            });
+            self.board_done(decoded, events).await;
+            return Ok(true);
+        }
+        if self.is(id, State::Play, "minecraft:reset_score") {
+            let decoded = board::reset_score(&mut self.board, body);
+            self.board_done(decoded, events).await;
+            return Ok(true);
+        }
+        if self.is(id, State::Play, "minecraft:set_player_team") {
+            let quirks = self.quirks();
+            let decoded = mvmcc_chat::with_english(crate::english(self.version), || {
+                board::team(&mut self.board, body, quirks)
+            });
+            self.board_done(decoded, events).await;
+            return Ok(true);
+        }
+        if self.is(id, State::Play, "minecraft:set_action_bar_text") {
+            if let Ok(spans) = self.in_english(|| read_component_spans(&mut Reader::new(body))) {
+                self.show_overlay(spans, events).await;
+            }
             return Ok(true);
         }
         if self.is(id, State::Play, "minecraft:player_combat_kill") {
@@ -277,9 +332,18 @@ impl Conn {
             return Ok(true);
         }
         if self.is(id, State::Play, "minecraft:system_chat") {
-            if let Ok((spans, _)) = self.in_english(|| styled_text(body)) {
+            let read = self.in_english(|| {
+                let mut r = Reader::new(body);
+                let spans = read_component_spans(&mut r)?;
+                Ok::<_, mvmcc_proto::ProtoError>((spans, r.u8().is_ok_and(|b| b != 0)))
+            });
+            if let Ok((spans, overlay)) = read {
                 log::debug!("system chat: {}", spans_to_plain(&spans));
-                self.show_spans(spans, events).await;
+                if overlay {
+                    self.show_overlay(spans, events).await;
+                } else {
+                    self.show_spans(spans, events).await;
+                }
             }
             return Ok(true);
         }

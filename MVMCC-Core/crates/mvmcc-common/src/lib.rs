@@ -8,6 +8,7 @@
 
 pub mod capture;
 mod fault;
+pub mod scoreboard;
 pub mod services;
 mod settings;
 mod transport;
@@ -23,6 +24,9 @@ use tokio::sync::mpsc;
 
 pub use capture::{read_capture, set_capture, CaptureConfig, CapturedFrame, MAX_BODY};
 pub use fault::Fault;
+pub use scoreboard::{
+    BossBar, BossBars, BossColor, BossOp, NumberFormat, Scoreboard, Sidebar, SidebarLine, Text,
+};
 pub use settings::{ChatMode, ClientSettings, MainHand, SkinParts};
 pub use transport::Link;
 
@@ -176,6 +180,14 @@ pub enum Event {
         target: Option<String>,
         frame: u64,
     },
+    /// Text the server shows above the hotbar (the action bar). Servers repeat it several
+    /// times a second, so it is not chat: a frontend shows the latest and never logs it.
+    /// Empty `plain` clears it.
+    Overlay {
+        plain: String,
+        spans: Vec<Span>,
+        frame: u64,
+    },
     /// The server disconnected us and said why. `reason` is `spans` as plain text.
     Kicked {
         reason: String,
@@ -217,6 +229,18 @@ pub enum Event {
         players: Vec<Player>,
         frame: u64,
     },
+    /// The boss bars now showing, in the order the server added them. Sent whenever they
+    /// change; empty when none are left.
+    BossBars {
+        bars: Vec<BossBar>,
+        frame: u64,
+    },
+    /// The scoreboard objective the server shows at the side, with its top lines already
+    /// sorted and team-decorated; `None` when there is none. Sent whenever it changes.
+    Sidebar {
+        sidebar: Option<Sidebar>,
+        frame: u64,
+    },
     /// The server's completions for a `Handle::suggest` request. `text[start..end]` (byte
     /// offsets into the text that was sent) is the part each match replaces. Replies to
     /// anything but the latest request are dropped.
@@ -242,7 +266,7 @@ pub enum Event {
 pub enum ChatSource {
     /// `player_chat` or `disguised_chat`: a message sent by a player (or `/say`, `/me`).
     Player,
-    /// `system_chat`, titles and action bars, and Core's own notes: command output,
+    /// `system_chat`, titles, and Core's own notes: command output,
     /// join/leave and death messages, plugin text.
     System,
 }
@@ -420,7 +444,32 @@ pub fn unix_millis() -> i64 {
         .unwrap_or(0)
 }
 
+/// `host:port` for a socket: an IPv6 host goes in brackets.
+pub fn join_host(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+/// Splits `host:port`, `[v6]:port`, or a bare IPv6 address (default port 25565).
 pub fn split_host(server: &str) -> Result<(String, u16), SessionError> {
+    if server.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Ok((server.to_string(), 25565));
+    }
+    if let Some(rest) = server.strip_prefix('[') {
+        let (host, port) = rest
+            .split_once("]:")
+            .ok_or_else(|| SessionError::Address(format!("expected [address]:port in {server}")))?;
+        let port = port
+            .parse::<u16>()
+            .map_err(|_| SessionError::Address(format!("bad port in {server}")))?;
+        if host.is_empty() {
+            return Err(SessionError::Address("missing host".into()));
+        }
+        return Ok((host.to_string(), port));
+    }
     let (host, port) = server.rsplit_once(':').ok_or_else(|| {
         SessionError::Address("server must look like host:port, for example 127.0.0.1:25565".into())
     })?;
@@ -446,6 +495,29 @@ pub async fn send_status(events: &mpsc::Sender<Event>, text: &str, frame: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosts_split_and_join_with_ipv6() {
+        assert_eq!(
+            split_host("play.example.net:25570").unwrap(),
+            ("play.example.net".into(), 25570)
+        );
+        assert_eq!(
+            split_host("[2001:db8::1]:25566").unwrap(),
+            ("2001:db8::1".into(), 25566)
+        );
+        assert_eq!(split_host("[::1]:25565").unwrap(), ("::1".into(), 25565));
+        // A bare address is all host, not host "2001:db8:" with port 1.
+        assert_eq!(
+            split_host("2001:db8::1").unwrap(),
+            ("2001:db8::1".into(), 25565)
+        );
+        assert!(split_host("[::1]").is_err());
+        assert!(split_host("[::1]:notaport").is_err());
+        assert!(split_host("[]:25565").is_err());
+        assert_eq!(join_host("::1", 25565), "[::1]:25565");
+        assert_eq!(join_host("localhost", 25565), "localhost:25565");
+    }
 
     #[test]
     fn offline_uuid_matches_java() {

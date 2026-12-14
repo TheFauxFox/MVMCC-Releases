@@ -367,7 +367,7 @@ pub(crate) fn player_chat(body: &[u8], types: &[ChatType]) -> Result<Decorated, 
     let _salt = r.i64()?;
     let seen = r.varint()?;
     if !(0..=20).contains(&seen) {
-        return Err(ProtoError::NegativeLength);
+        return Err(ProtoError::OutOfRange);
     }
     for _ in 0..seen {
         let id = r.varint()?;
@@ -385,11 +385,11 @@ pub(crate) fn player_chat(body: &[u8], types: &[ChatType]) -> Result<Decorated, 
         2 => {
             let longs = r.varint()?;
             if !(0..=16).contains(&longs) {
-                return Err(ProtoError::NegativeLength);
+                return Err(ProtoError::OutOfRange);
             }
             r.skip(longs as usize * 8)?;
         }
-        _ => return Err(ProtoError::NegativeLength),
+        _ => return Err(ProtoError::OutOfRange),
     }
     let holder = holder_of(r.varint()?);
     let message = unsigned

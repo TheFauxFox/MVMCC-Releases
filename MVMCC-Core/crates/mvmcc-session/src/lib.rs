@@ -20,16 +20,16 @@ use mvmcc_common::Fault;
 #[cfg(feature = "fault-injection")]
 pub use mvmcc_common::Fault;
 pub use mvmcc_common::{
-    clicked_line, offline_uuid, read_capture, set_capture, CaptureConfig, CapturedFrame, ChatMode,
-    ChatSender, ChatSource, Click, ClientSettings, Command, ErrorKind, Event, Handle, MainHand,
-    Player, SessionError, SkinParts, Span, MAX_BODY,
+    clicked_line, offline_uuid, read_capture, set_capture, BossBar, BossColor, CaptureConfig,
+    CapturedFrame, ChatMode, ChatSender, ChatSource, Click, ClientSettings, Command, ErrorKind,
+    Event, Handle, MainHand, Player, SessionError, Sidebar, SidebarLine, SkinParts, Span, MAX_BODY,
 };
 /// The newest protocol spoken.
 pub use mvmcc_data::NEWEST as PROTOCOL;
 #[cfg(feature = "fault-injection")]
 pub use mvmcc_v778::{chat_body, faulted_packet_id};
 pub use query::{query_udp, QueryInfo};
-pub use reconnect::{retryable_kick, Backoff, DUPLICATE_LOGIN_KEY, STABLE_AFTER};
+pub use reconnect::{barred_kick, retryable_kick, Backoff, DUPLICATE_LOGIN_KEY, STABLE_AFTER};
 pub use status::{query_status, StatusQuery};
 pub use version::{check_version, server_version, supported_versions, ServerVersion};
 
@@ -124,7 +124,7 @@ async fn connect(
         ));
     }
     let (host, port) = resolve(server).await?;
-    let target = format!("{host}:{port}");
+    let target = mvmcc_common::join_host(&host, port);
     let protocol = match chosen {
         Some(protocol) if mvmcc_data::protocol(protocol).is_some() => Some(protocol),
         Some(protocol) => {
@@ -183,7 +183,7 @@ async fn connect(
 /// can't speak. A failed or slow status ping, or a status without a version, lets the
 /// join go ahead (`None`): the server then decides.
 async fn precheck_version(host: &str, port: u16) -> Result<Option<i32>, SessionError> {
-    let server = format!("{host}:{port}");
+    let server = mvmcc_common::join_host(host, port);
     let status =
         match tokio::time::timeout(VERSION_CHECK_TIMEOUT, status::query_resolved(host, port)).await
         {
